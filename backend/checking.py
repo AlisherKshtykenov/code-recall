@@ -427,7 +427,8 @@ def warnings(a: Attempt, result: dict, sc: dict) -> list[dict]:
 
 
 def first_line(t: dict) -> str:
-    return ((t.get("message") or "").strip().splitlines() or [t["status"]])[0][:240]
+    text = ((t.get("message") or "").strip().splitlines() or [t["status"]])[0]
+    return re.sub(r" \(\S*/run-[^)]*\)", "", text)[:240]  # путь временной папки прогона ничего не объясняет
 
 
 def failed_ids(a: Attempt) -> set[str]:

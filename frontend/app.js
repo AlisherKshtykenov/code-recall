@@ -216,10 +216,11 @@ async function viewSession() {
     return;
   }
   const next = cur.items.find(toDo), passed = cur.items.filter(x => x.state === "done" || x.state === "failed"), spent = passed.reduce((n, x) => n + x.total_ms, 0);
+  const failed = cur.items.filter(x => x.state === "failed").length;
   const more = arr(s.more)[0];
   view.innerHTML = `<div class="session-page">
     <div class="page-head"><div class="muted">${cur.finished ? "Занятие закончено" : next ? "Занятие идёт" : "Занятие пройдено"}</div>
-      <h1 class="big">Сделано ${cur.done} из ${cur.items.length}</h1>
+      <h1 class="big">Пройдено ${cur.done} из ${cur.items.length}${failed ? `, не далось ${failed}` : ""}</h1>
       <div class="row">${pips(cur)}<span class="muted">${passed.length ? `${fmtMs(spent)} за работой` : "пока ничего не сдано"}${next && !cur.finished ? ` · ${leftText(cur)}` : ""}</span></div></div>
     <section class="tcard sess"><ol class="s-list">${cur.items.map((x, i) => `<li><span class="s-n ${x.state}">${x.state === "done" ? ICON.check : x.state === "failed" ? "!" : i + 1}</span>
         <div class="tr-main"><div class="s-name">${x.state === "gone" ? `<span class="mono faint">${esc(x.name || x.title)}</span>` : `<a class="row-link mono" href="#/${x.attempt_id ? `attempt/${x.attempt_id}` : `task/${x.id}`}">${esc(x.name || x.title)}</a>`}${modeBadge(x.mode, { short: true })}</div>
@@ -227,7 +228,7 @@ async function viewSession() {
         ${toDo(x) ? `<span class="s-min">${minText(x.median_ms)}</span>` : passed.includes(x) ? `<span class="s-min">${fmtMs(x.total_ms)}</span>` : ""}</li>`).join("")}</ol>
       <footer>${next && !cur.finished ? `<button class="primary" id="s-next">${ICON.play}${next.state === "active" ? "Продолжить" : "Дальше"}: ${esc(next.name)}</button>` : ""}
         <button class="${next && !cur.finished ? "" : "primary"}" id="s-finish">${cur.finished ? "К «Сегодня»" : "Закончить"}</button>
-        ${more && (!next || cur.finished) ? '<button id="s-more">Ещё одну: ${esc(more.name)}${more.median_ms ? `, ${minText(more.median_ms)}` : ""}</button>' : ""}</footer></section>
+        ${more && (!next || cur.finished) ? `<button id="s-more">Ещё одну: ${esc(more.name)}${more.median_ms ? `, ${minText(more.median_ms)}` : ""}</button>` : ""}</footer></section>
     ${next ? '<p class="faint small">Несделанное никуда не денется: вернётся в «Сегодня».</p>' : ""}
     <div id="session-extra"></div></div>`;
   const on = (id, fn) => { const el = $(id); if (el) el.onclick = fn; };
