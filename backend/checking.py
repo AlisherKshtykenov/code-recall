@@ -250,27 +250,32 @@ def hollow_code(files: dict, roles: dict, mode: str) -> list[dict]:
     return [taskfs.attempt_start_files(files, roles, mode), stub]
 
 
+def hollow_files(name: str, tid: int, files: dict, roles: dict, python: str, timeout: int, mode: str, ref: dict | None = None) -> bool:
+    """Прошёл ли тесты хоть один код без решения. ref — прогон эталона: тесты, упавшие на нём, не в счёт."""
+    broken = {i for i, r in (ref or {}).get("tests", {}).items() if r["status"] != "pass"}
+    try:
+        for code in hollow_code(files, roles, mode):
+            with SessionLocal() as db:
+                pack = suite(db, db.get(Task, tid), files, {}, code, mode)
+            d = taskfs.run_dir(name, *pack)
+            try:
+                mine = runner.run_pytest(python, d, timeout)
+            finally:
+                shutil.rmtree(d, ignore_errors=True)
+            seen = [r["status"] for i, r in mine.get("tests", {}).items() if i not in broken and r["status"] != "skip"]
+            if seen and not mine.get("fatal") and not mine.get("collection_errors") and all(x == "pass" for x in seen):
+                return True
+    except (bricks.DepError, SyntaxError):
+        pass
+    return False
+
+
 def hollow(task: Task, version: TaskVersion, python: str, mode: str) -> bool:
     """Тесты задачи проходит код без решения: «100» по ним ничего не значит. Ответ хранится рядом с прогоном эталона."""
     ref = reference_results(task, version, python, mode=mode)
     if "hollow" in ref or ref.get("fatal") or ref.get("timeout"):
         return bool(ref.get("hollow"))
-    files, found = json.loads(version.files), False
-    try:
-        for code in hollow_code(files, json.loads(version.roles or "{}"), mode):
-            with SessionLocal() as db:
-                pack = suite(db, db.get(Task, task.id), files, {}, code, mode)
-            d = taskfs.run_dir(task.name, *pack)
-            try:
-                mine = runner.run_pytest(python, d, task.timeout)
-            finally:
-                shutil.rmtree(d, ignore_errors=True)
-            counted = [t for t in compare(ref, mine) if t["status"] not in ("broken", "skip")]
-            if counted and all(t["status"] == "pass" for t in counted):
-                found = True
-                break
-    except (bricks.DepError, SyntaxError):
-        return False
+    found = hollow_files(task.name, task.id, json.loads(version.files), json.loads(version.roles or "{}"), python, task.timeout, mode, ref)
     with SessionLocal() as db:
         v = db.get(TaskVersion, version.id)
         cache = json.loads(v.ref_results or "{}")

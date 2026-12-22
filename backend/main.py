@@ -10,7 +10,8 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import attempts, backup, builder, checking, drills, library, llm, mapview, migrations, review, reviews, runner, semantic, stats, tasks, transfers
+from . import (attempts, backup, builder, checking, drills, library, llm, mapview, migrations, review, reviews, runner, semantic, session,
+               stats, tasks, transfers)
 from .db import Attempt, Drill, ReviewSession, SessionLocal, Task, Transfer, get_setting, init_db, set_setting
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -202,6 +203,7 @@ app.include_router(attempts.router)
 app.include_router(attempts.file_router)
 app.include_router(reviews.router)
 app.include_router(reviews.file_router)
+app.include_router(session.router)
 app.include_router(drills.router)
 app.include_router(drills.file_router)
 app.include_router(transfers.router)

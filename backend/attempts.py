@@ -618,14 +618,14 @@ def task_check(tid: int, mode: str | None = None, db=Depends(get_db)):
     job = runner.new_job("check")
     job.owner = f"t{tid}"
     job.state = "running"
-    name, timeout = t.name, t.timeout
+    name, timeout, roles = t.name, t.timeout, json.loads(t.current.roles or "{}") if t.current else {}
     py = dev_args(t)["python"]
 
     def go():
         import shutil
         files = taskfs.snapshot(name)
         modes = [mode] if mode else taskfs.modes_of(files)
-        tests, fatal, per_mode = [], None, {}
+        tests, fatal, per_mode, hollow = [], None, {}, []
         for m in modes:
             job.note(f"=== эталон · {taskfs.MODE_NAME.get(m, m)} ===\n", "stdout")
             with SessionLocal() as db:  # эталон режима + кирпичики-эталоны + контрактные тесты слота
@@ -646,13 +646,15 @@ def task_check(tid: int, mode: str | None = None, db=Depends(get_db)):
             per_mode[m] = {"passed": sum(x["status"] == "pass" for x in got), "total": len(got), "fatal": res.get("fatal")}
             fatal = fatal or res.get("fatal")
             tests += got
+            if got and all(x["status"] == "pass" for x in got) and checking.hollow_files(name, tid, files, roles, py, timeout, m):
+                hollow.append(taskfs.MODE_NAME[m])
         with SessionLocal() as db:  # для значка тестов эталона на карточках конструктора
             from .db import get_setting, set_setting
             seen = json.loads(get_setting(db, f"reftests:{tid}", "{}") or "{}")
             seen.update({m: [v["passed"], v["total"]] for m, v in per_mode.items()})
             set_setting(db, f"reftests:{tid}", json.dumps(seen))
             db.commit()
-        job.finish({"status": "ok", "check": {"tests": tests, "fatal": fatal, "modes": per_mode,
+        job.finish({"status": "ok", "check": {"tests": tests, "fatal": fatal, "modes": per_mode, "hollow": hollow,
                                                "passed": sum(x["status"] == "pass" for x in tests), "total": len(tests)}})
 
     threading.Thread(target=go, daemon=True).start()

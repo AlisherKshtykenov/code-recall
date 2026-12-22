@@ -131,3 +131,10 @@ def test_old_grades_stay(api, task, db):
 def api_version(db, tid):
     from backend.db import Task
     return db.get(Task, tid).current.id
+
+
+def test_editor_check_warns_about_hollow_tests(api, task):
+    assert api.job(api("POST", f"/tasks/{task}/check")["job"])["check"]["hollow"] == []
+    tid = api.upload("t_editor", files(tests="from solution import total\n\n\ndef test_exists():\n    assert callable(total)\n"))
+    assert api.job(api("POST", f"/tasks/{tid}/check")["job"])["check"]["hollow"] == ["с нуля"]
+    api("DELETE", f"/tasks/{tid}")

@@ -30,6 +30,16 @@ async function transferOffer(box, a) {
   $("button", box).onclick = () => startTransfer(a.task_id);
 }
 
+// итог занятия: одно условие к задаче, которую целиком уже написал
+async function transferSuggest(box) {
+  const s = (await api("/api/transfers/suggestion").catch(() => null))?.suggestion;
+  if (!box || !s || !document.body.contains(box)) return;
+  box.innerHTML = `<section class="tcard"><header><i class="dot-new"></i><h2>По кускам</h2><span class="grow"></span><span class="faint small">на сроки повторений не влияет</span></header>
+    <div class="trow2"><div class="tr-main"><b class="mono">${esc(s.name)}</b><div class="small">${esc(s.title)}</div><div class="muted small">${esc(s.reason)}</div></div>
+      <button class="small">${s.transfer ? "Продолжить" : "Попробовать"}</button></div></section>`;
+  $("button", box).onclick = () => s.transfer ? (location.hash = `#/transfer/${s.transfer}`) : startTransfer(s.task_id);
+}
+
 // вердикт: что нарушено, самый короткий пример, строка в коде
 function transferVerdict(v) {
   const c = v.case;
