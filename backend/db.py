@@ -51,6 +51,7 @@ class Task(Base):
     attempts = relationship("Attempt", back_populates="task", order_by="Attempt.started_at",
                             cascade="all, delete-orphan")
     drills = relationship("Drill", back_populates="task", order_by="Drill.id", cascade="all, delete-orphan")
+    transfers = relationship("Transfer", back_populates="task", order_by="Transfer.id", cascade="all, delete-orphan")
 
     @property
     def current(self):
@@ -172,6 +173,7 @@ class Attempt(Base):
     touched_at = Column(DateTime, nullable=True)  # последняя активность (правка, запуск, таймер)
     assembly = Column(Text, default="{}")  # JSON {имя зависимости: {source: self_library|self_scratch|ref|last, impl}} — сборка
     mode = Column(String, default="scratch")  # library — через библиотеку, scratch — с нуля (старые попытки — scratch)
+    rule = Column(Integer, default=1)  # по какому правилу поставлен уровень: 1 — по доле тестов, 2 — верен код или нет (checking.memory_grade)
 
     task = relationship("Task", back_populates="attempts")
     reviews = relationship("ReviewSession", back_populates="attempt", order_by="ReviewSession.started_at",
@@ -250,6 +252,27 @@ class ReviewSession(Base):
     attempt = relationship("Attempt", back_populates="reviews")
 
 
+class Transfer(Base):
+    """Перенос знакомого алгоритма в новую постановку. kind="chunks" — «По кускам». Условие, эталон и кирпичики сняты
+    снимком (spec), поэтому новая версия задачи начатое не ломает. На расписание FSRS не влияет."""
+    __tablename__ = "transfers"
+    id = Column(Integer, primary_key=True)
+    task_id = Column(Integer, ForeignKey("tasks.id"), nullable=False, index=True)
+    version_id = Column(Integer, ForeignKey("task_versions.id"), nullable=False)
+    kind = Column(String, default="chunks")
+    spec = Column(Text, default="{}")  # JSON: условие (chunks.json), case, solution, starter и code — эталон с кирпичиками
+    files = Column(Text, default="{}")  # JSON {файл: что сейчас в редакторе}
+    status = Column(String, default="active")  # active | solved | gave_up
+    checks = Column(Integer, default=0)
+    hints = Column(Integer, default=0)
+    total_ms = Column(Integer, default=0)
+    started_at = Column(DateTime, default=datetime.now)
+    finished_at = Column(DateTime, nullable=True)
+    last = Column(Text, default="")  # JSON: последний вердикт — пункт закона, контрпример, сколько чисел в состоянии
+
+    task = relationship("Task", back_populates="transfers")
+
+
 class Setting(Base):
     __tablename__ = "settings"
     key = Column(String, primary_key=True)
@@ -325,37 +348,40 @@ def forget_task(db, task_id: int):
     """Следы удаляемой задачи в таблицах без каскада. SQLite отдаёт освободившийся id следующей новой задаче,
     и та унаследовала бы чужое расписание."""
     db.query(Schedule).filter_by(task_id=task_id).delete()
-    db.query(BrickEvent).filter_by(task_id=task_id).delete()
+    for table in (BrickEvent, Drill, Transfer):
+        db.query(table).filter_by(task_id=task_id).delete()
     # повторы чужих кирпичиков, написанных внутри этой задачи, — их собственная история: остаются без ссылки на неё
     db.query(BrickEvent).filter_by(parent_task_id=task_id).update({"parent_task_id": 0, "attempt_id": 0})
 
 
 def drop_orphans():
-    """Строки задач, удалённых до появления forget_task."""
+    """Строки удалённых задач: до появления forget_task или в прежней версии программы, которая новых таблиц не знает."""
     with SessionLocal() as db:
         alive = {i for (i,) in db.query(Task.id)}
         for (i,) in {*db.query(Schedule.task_id).distinct(), *db.query(BrickEvent.task_id).distinct(),
-                     *db.query(BrickEvent.parent_task_id).distinct()}:
+                     *db.query(BrickEvent.parent_task_id).distinct(), *db.query(Drill.task_id).distinct(),
+                     *db.query(Transfer.task_id).distinct()}:
             if i and i not in alive:
                 forget_task(db, i)
         db.commit()
 
 
-def backup_before_drills():
+def backup_before_new_tables():
     """База прежней версии: копия в backups/manual/ до того, как появятся новые таблицы и уйдут осиротевшие строки."""
     if not DB_PATH.exists():
         return
     con = sqlite3.connect(DB_PATH)
     tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
     con.close()
-    if "attempts" in tables and "drills" not in tables:
+    new = next((t for t in ("drills", "transfers") if t not in tables), None)
+    if "attempts" in tables and new:
         from .backup import manual_backup
-        manual_backup("before-drills")
+        manual_backup(f"before-{new}")
 
 
 def init_db():
     drop_notebook_era()
-    backup_before_drills()
+    backup_before_new_tables()
     Base.metadata.create_all(engine)
     add_missing_columns()
     migrate_topics()

@@ -4,11 +4,16 @@
   data_dir), data/ по ссылке. Рабочая директория — корень, как при «Запустить».
 - Тесты сначала гоняются на эталоне (результат кэшируется по версии задачи и окружению).
   Тест упал на эталоне -> «сломан», на оценку не влияет.
-- Оценка: доля прошедших тестов, минус штрафы за лишние «Проверить», открытый эталон и время
-  дольше прошлой попытки. Веса — в настройках."""
+- Оценка 0–100: доля прошедших тестов, минус штрафы за лишние «Проверить», открытый эталон и время
+  дольше прошлой попытки. Веса — в настройках.
+- Уровень для повторений от оценки не зависит: код либо работает, либо нет (memory_grade). Правило действует
+  на новые сдачи, прежние уровни остаются как были.
+- Тесты, которые проходит и пустая функция, ничего не доказывают: расписание по ним не двигается (hollow)."""
+import ast
 import difflib
 import hashlib
 import json
+import re
 import shutil
 from datetime import datetime
 
@@ -91,7 +96,8 @@ def compare(ref: dict, mine: dict) -> list[dict]:
         item = {"id": tid, "name": r["name"], "file": r["file"], "time": 0, "message": "", "text": "",
                 "ref_time": r["time"]}
         if r["status"] in ("fail", "error"):
-            item.update(status="broken", message="падает на эталоне: " + (r["message"] or r["status"]), text=r["text"])
+            item.update(status="broken", message="падает на эталоне: " + (r["message"] or r["status"]), text=r["text"],
+                        mine=mine.get("tests", {}).get(tid, {}).get("status"))
         elif r["status"] == "skip":
             item["status"] = "skip"
         elif tid in mine.get("tests", {}):
@@ -229,7 +235,60 @@ def unified_plain(a: str, b: str, name: str) -> str:
     return "".join(difflib.unified_diff(a.splitlines(True), b.splitlines(True), f"было/{name}", f"стало/{name}", n=2))
 
 
-def run_check(attempt_id: int, job, code: dict) -> dict:
+def hollow_code(files: dict, roles: dict, mode: str) -> list[dict]:
+    """Код без решения: заготовка как есть и эталон, у которого вместо тел функций pass."""
+    stub, emptied = {}, False
+    for name, text in taskfs.reference_files(files, mode).items():
+        if roles.get(name) == "given":
+            stub[name] = text
+            continue
+        tree = ast.parse(text)
+        for n in ast.walk(tree):
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                n.body, emptied = [ast.Pass()], True
+        stub[name] = ast.unparse(tree)
+    start = taskfs.attempt_start_files(files, roles, mode)
+    return [start, stub] if emptied else [start]  # эталон без функций (SGD = torch.optim.SGD) пустым не сделать
+
+
+def hollow_files(name: str, tid: int, files: dict, roles: dict, python: str, timeout: int, mode: str, ref: dict | None = None) -> bool:
+    """Прошёл ли тесты хоть один код без решения. ref — прогон эталона: тесты, упавшие на нём, не в счёт."""
+    broken = {i for i, r in (ref or {}).get("tests", {}).items() if r["status"] != "pass"}
+    try:
+        for code in hollow_code(files, roles, mode):
+            with SessionLocal() as db:
+                pack = suite(db, db.get(Task, tid), files, {}, code, mode)
+            d = taskfs.run_dir(name, *pack)
+            try:
+                mine = runner.run_pytest(python, d, timeout)
+            finally:
+                shutil.rmtree(d, ignore_errors=True)
+            seen = [r["status"] for i, r in mine.get("tests", {}).items() if i not in broken and r["status"] != "skip"]
+            if seen and not mine.get("fatal") and not mine.get("collection_errors") and all(x == "pass" for x in seen):
+                return True
+    except (bricks.DepError, SyntaxError):
+        pass
+    return False
+
+
+def hollow(task: Task, version: TaskVersion, python: str, mode: str) -> bool:
+    """Тесты задачи проходит код без решения: «100» по ним ничего не значит. Ответ хранится рядом с прогоном эталона."""
+    ref = reference_results(task, version, python, mode=mode)
+    if "hollow" in ref or ref.get("fatal") or ref.get("timeout"):
+        return bool(ref.get("hollow"))
+    found = hollow_files(task.name, task.id, json.loads(version.files), json.loads(version.roles or "{}"), python, task.timeout, mode, ref)
+    with SessionLocal() as db:
+        v = db.get(TaskVersion, version.id)
+        cache = json.loads(v.ref_results or "{}")
+        for r in cache.values():
+            if r.get("_mode") == mode:
+                r["hollow"] = found
+        v.ref_results = json.dumps(cache, ensure_ascii=False)
+        db.commit()
+    return found
+
+
+def run_check(attempt_id: int, job, code: dict, final: bool = False) -> dict:
     """«Проверить» / «Сдать»: тесты на снимке кода code — том самом, что записан в CheckRun."""
     with SessionLocal() as db:
         a = db.get(Attempt, attempt_id)
@@ -237,7 +296,33 @@ def run_check(attempt_id: int, job, code: dict) -> dict:
         assembly = json.loads(a.assembly or "{}")
         mode = a.mode or "scratch"
         python = taskfs.resolve_python(task.python)
-    return run_tests(task, version, code, python, job, assembly, mode)
+    res = run_tests(task, version, code, python, job, assembly, mode)
+    if not final:
+        return res
+    own = own_tests(res)  # всё прошло: а поймали бы эти тесты пустой ответ?
+    with SessionLocal() as db:  # версия перечитывается: в ней уже лежит свежий прогон эталона
+        if own and all(t["status"] == "pass" for t in own):
+            res["hollow"] = hollow(task, db.get(TaskVersion, version.id), python, mode)
+        for b in res.get("bricks") or []:
+            if b.get("task_id") and b["total"] and b["passed"] == b["total"]:
+                bt = db.get(Task, b["task_id"])
+                b["hollow"] = hollow(bt, bt.current, python, b["mode"])
+    return res
+
+
+def own_tests(result: dict) -> list[dict]:
+    """Учтённые тесты самой задачи: без сломанных на эталоне и без тестов кирпичиков."""
+    return [t for t in result.get("tests", []) if t["status"] not in ("broken", "skip") and not t.get("brick")]
+
+
+def bad_bricks(result: dict) -> list[dict]:
+    return [b for b in result.get("bricks") or [] if b["passed"] < b["total"]]
+
+
+def no_verdict(result: dict) -> bool:
+    """Прогон ничего не говорит о коде: судить не по чему, прогон остановил человек или в окружении нет pytest.
+    Код, который сам оборвал прогон (бесконечный цикл, os._exit), сюда не относится: он не верен."""
+    return not own_tests(result) or bool(result.get("stopped")) or "нет pytest" in (result.get("fatal") or "")
 
 
 # ---------- оценка и отчёт ----------
@@ -259,14 +344,35 @@ def fmt_ms(ms) -> str:
     return f"{s // 60:02d}:{s % 60:02d}"
 
 
+def red_checks(a: Attempt) -> int:
+    """Проверки до сдачи, на которых код запустился, но дал неверный ответ. Опечатки и ошибки импорта не в счёт."""
+    return sum(r.kind == "check" and r.status == "ok" and r.passed < r.total for r in a.check_runs)
+
+
+def memory_grade(a: Attempt, result: dict, w: dict) -> tuple[int | None, str]:
+    """Уровень для повторений и причина одной фразой. Доля тестов тут ни при чём: у FSRS «трудно» значит «вспомнил
+    с усилием», а код с дефектом на краях проходит и 85 тестов из 86. «Легко» ставит только человек."""
+    if result.get("hollow"):
+        return None, "тесты проходит и пустая функция, по ним нельзя судить: расписание не сдвинулось"
+    if result.get("timeout") or any(t["status"] != "pass" for t in own_tests(result)):
+        return 1, "код пока не верен → забыл"
+    if a.ref_opened:
+        return 1, "верно, но с открытым эталоном → забыл"
+    red = red_checks(a)
+    if red > w["free_checks"]:
+        return 2, f"верно, но до этого {red} проверок с ошибкой (без последствий {w['free_checks']}) → трудно"
+    if bad := bad_bricks(result):  # упавший кирпичик получает свой повтор отдельно
+        return 3, f"код самой задачи верен → нормально; отдельно вернётся {'кирпичик' if len(bad) == 1 else 'кирпичики'} {', '.join(b['name'] for b in bad)}"
+    return 3, "код верен → нормально"
+
+
 def score_attempt(db, a: Attempt, result: dict) -> dict:
-    """Оценка 0–100 и уровень. Формула видна в отчёте."""
+    """Оценка 0–100 (формула видна в отчёте) и уровень для повторений (memory_grade)."""
     w = score_settings(db)
     prev = previous(db, a)
     parts, reasons = [], []
     # зависший код — это не «нет результата»: тесты не прошли, задача должна вернуться на повтор
-    lost = result.get("fatal") and not result.get("timeout")
-    base = None if lost or not result.get("total") else 100 * result["passed"] / result["total"]
+    base = None if no_verdict(result) else 100 * result["passed"] / result["total"]
     score, grade = base, None
     if base is not None:
         parts.append(f"тесты {result['passed']}/{result['total']} → {base:.0f}")
@@ -283,11 +389,8 @@ def score_attempt(db, a: Attempt, result: dict) -> dict:
             parts.append(f"время {fmt_ms(a.total_ms)} дольше прошлого ({fmt_ms(prev.total_ms)}) больше чем на "
                          f"{w['slower_pct']}% → −{w['time_penalty']}")
         score = max(0, min(100, round(score)))
-        grade = review.score_grade(score)
-        reasons.append(f"оценка {score} → {review.GRADES[grade]}")
-        if a.ref_opened and grade > 1:
-            grade -= 1
-            reasons.append("эталон открыт до сдачи: −1 уровень")
+        grade, why = memory_grade(a, result, w)
+        reasons.append(why)
     else:
         reasons.append("нет результатов тестов — поставьте уровень сами («не согласен»)")
     return {"score": score, "grade": grade, "parts": parts, "reasons": reasons, "weights": w,
@@ -311,15 +414,89 @@ def warnings(a: Attempt, result: dict, sc: dict) -> list[dict]:
             first = (t["message"] or t["status"]).strip().splitlines() or [t["status"]]
             out.append({"level": "err", "text": f"{t['name']}: {first[0][:200]}"})
         elif t["status"] == "broken":
-            out.append({"level": "warn", "text": f"{t['name']}: тест сломан на эталоне — не учитывался"})
+            out.append({"level": "warn", "text": f"{t['name']}: тест сломан на эталоне — не учитывался"
+                        + (". Твой код его проходит: возможно, ошибся эталон" if t.get("mine") == "pass" else "")})
     if result.get("total") and result["passed"] == result["total"]:
-        out.append({"level": "ok", "text": f"Все тесты прошли ({result['total']})"})
+        out.append({"level": "ok", "text": f"Прошли все учтённые тесты ({result['total']})" if result.get("broken") else f"Все тесты прошли ({result['total']})"})
     if a.checks:
         out.append({"level": "warn" if a.checks > sc["weights"]["free_checks"] else "ok",
                     "text": f"«Проверить» нажато {a.checks} раз"})
     if a.ref_opened:
         out.append({"level": "warn", "text": "Эталон открыт до сдачи"})
     return out
+
+
+def first_line(t: dict) -> str:
+    text = ((t.get("message") or "").strip().splitlines() or [t["status"]])[0]
+    return re.sub(r" \(\S*/run-[^)]*\)", "", text)[:240]  # путь временной папки прогона ничего не объясняет
+
+
+def failed_ids(a: Attempt) -> set[str]:
+    res = (json.loads(a.report) if a.report else {}).get("result") or {}
+    return {t["id"] for t in res.get("tests", []) if t["status"] in ("fail", "error")}
+
+
+def not_started(t: dict) -> bool:
+    return (t.get("message") or "").startswith(("тесты не запустились", "тест не выполнился"))
+
+
+def broken_text(tests: list[dict]) -> str:
+    """Сколько тестов упало на самом эталоне и чем первый из них. Пусто — таких нет."""
+    broken = [t for t in tests if t["status"] == "broken"]
+    if not broken:
+        return ""
+    why = first_line(broken[0]).split("падает на эталоне: ")[-1]
+    return f"{len(broken)} из {len(tests)} тестов падают на самом эталоне: {taskfs.cut(why, 140)}"
+
+
+def summary(a: Attempt, again: bool = True) -> dict | None:
+    """Главное о сданной попытке: чем кончилось, какие проверки упали (варианты одного теста — вместе), было ли так раньше
+    (again; для списков лишнее). Считается на лету по сохранённому отчёту, поэтому есть и у старых попыток."""
+    if a.status != "submitted" or not a.report:
+        return None
+    rep = json.loads(a.report)
+    res = rep.get("result") or {}
+    tests = [t for t in res.get("tests", []) if t["status"] not in ("broken", "skip")]
+    failed = [t for t in tests if t["status"] != "pass"]
+    groups: dict = {}
+    for t in failed:
+        g = groups.setdefault((t.get("brick"), re.sub(r"\[.*\]$", "", t["name"])),
+                              {"name": re.sub(r"\[.*\]$", "", t["name"]), "count": 0, "message": first_line(t), "brick": t.get("brick")})
+        g["count"] += 1
+    if res.get("timeout"):
+        kind, text = "timeout", "Код не уложился в лимит времени: похоже на бесконечный цикл."
+    elif not tests:
+        why = broken_text(res.get("tests", []))
+        kind, text = "no_result", f"{why}. Судить не по чему: нужно чинить задачу, а не твой код." if why else \
+            f"Тесты не дали результата: {res.get('fatal') or 'причина неизвестна'}"
+    elif res.get("stopped"):
+        kind, text = "no_result", "Прогон остановлен, результата нет."
+    elif failed and len(failed) == len(tests) and all(map(not_started, failed)):
+        kind, text = "not_run", first_line(failed[0]).replace("тесты не запустились", "Код не запустился").replace("тест не выполнился", "Код не запустился")
+        if "pytest не выдал отчёт" in text:
+            text = "Прогон оборвался на полпути: код завершил процесс (exit) или уронил интерпретатор."
+    elif failed and all(t.get("brick") for t in failed) and any(not t.get("brick") for t in tests):
+        names = sorted({t["brick"] for t in failed})
+        n = sum(t.get("brick") in names for t in tests)
+        kind, text = "defect", (f"Сама задача решена верно, дефект в {'кирпичике' if len(names) == 1 else 'кирпичиках'} {', '.join(names)}: "
+                                f"не прошло {len(failed)} из {n} {'его' if len(names) == 1 else 'их'} тестов.")
+    elif failed:
+        kind, text = "defect", f"В коде дефект: не прошло {len(failed)} из {len(tests)}."
+    elif res.get("hollow"):
+        why = broken_text(res.get("tests", []))
+        kind, text = "vacuous", (f"{why}. Оставшиеся проходит и пустая функция." if why else
+                                 "Тесты проходят, но их проходит и пустая функция. Допиши в задачу проверку, которая ловит неверный ответ.")
+    else:
+        kind, text = "solved", "Код верен: прошли все тесты."
+    ids, same = {t["id"] for t in failed}, None
+    if again and kind == "defect":  # тот же набор упавших тестов — это факт, а не доказательство той же ошибки
+        same = max((x for x in a.task.attempts if x.status == "submitted" and x.version_id == a.version_id and x.finished_at
+                    and x.finished_at.date() < a.finished_at.date() and (x.mode or "scratch") == (a.mode or "scratch") and failed_ids(x) == ids),
+                   key=lambda x: x.finished_at, default=None)
+    why = " · ".join(rep.get("reasons") or [])
+    return {"kind": kind, "text": text, "groups": list(groups.values()) if kind == "defect" else [], "red_checks": red_checks(a),
+            "same_as": {"attempt_id": same.id, "date": same.finished_at.date().isoformat()} if same else None,
+            "grade_why": why if not why or rep.get("rule") == 2 else f"{why} (по прежнему правилу)"}
 
 
 def finish_submit(attempt_id: int, result: dict):
@@ -346,12 +523,12 @@ def finish_submit(attempt_id: int, result: dict):
                    if x.status == "submitted" and x.id != a.id and (x.mode or "scratch") == mode]  # история того же режима
         history.append({"id": a.id, "date": a.finished_at.isoformat(timespec="minutes"), "score": sc["score"],
                         "total_ms": a.total_ms})
-        report = {"result": result, **sc, "diffs": diffs, "written": written, "history": history,
+        report = {"rule": 2, "result": result, **sc, "diffs": diffs, "written": written, "history": history,
                   "warnings": warnings(a, result, sc), "judge": "pending" if sc["weights"]["llm_judge"] else None}
         a.score, a.grade_auto = sc["score"], sc["grade"]
         if not a.grade_manual:
             a.grade = sc["grade"]
-        a.status = "submitted"
+        a.status, a.rule = "submitted", 2
         a.report = json.dumps(report, ensure_ascii=False)
         review.replay(db, a.task)
         db.commit()
@@ -385,7 +562,7 @@ def brick_events(db, a: Attempt, result: dict, mine: dict):
         return
     for b in result.get("bricks") or []:
         n = nodes.get(b["name"])
-        if not n:
+        if not n or b.get("hollow"):  # тесты кирпичика проходит и пустая функция: о памяти они молчат
             continue
         ok = bool(b["total"]) and b["passed"] == b["total"]
         bad = [t for t in result.get("tests", []) if t.get("brick") == b["name"] and t["status"] in ("fail", "error")]

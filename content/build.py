@@ -7,7 +7,9 @@ python content/build.py run recall f1     — прогнать тесты на �
 python content/build.py run all
 python content/build.py bugs [имя …]      — проверить каталог дефектов (bugs.json): верный код без комментариев
                                             проходит тесты, каждый дефект ложится на эталон и пойман
-                                            тестами задачи, а пример улики (clue) его доказывает"""
+                                            тестами задачи, а пример улики (clue) его доказывает
+python content/build.py chunks [имя …]    — проверить условия «По кускам» (chunks/): пример проходит закон и помнит
+                                            столько чисел, сколько заявлено; наивное решение и «запомнить всё» пойманы"""
 import json
 import os
 import shutil
@@ -205,6 +207,67 @@ def check_bugs(name: str) -> bool:
     return ok
 
 
+HOARDER = '''"""Запомнить всё: ответ верный всегда, поймать его может только лимит памяти."""
+import sys
+
+import numpy as np
+
+sys.path.insert(0, ".ref")
+from case import whole  # noqa: E402
+
+
+def init():
+    return []
+
+
+def update(state, *chunk):
+    return state + [list(chunk)] if len(chunk[0]) else state
+
+
+def merge(a, b):
+    return a + b
+
+
+def result(state):
+    return whole(*(np.concatenate(parts) for parts in zip(*state)))
+'''
+
+
+def check_chunks(name: str) -> bool:
+    """Условие задачи: закон принимает пример и ловит наивное решение и накопителя."""
+    from backend import transfers
+    task = TASKS / name if (TASKS / name).exists() else ROOT.parent / "examples" / name
+    files = {p.relative_to(task).as_posix(): p.read_text(encoding="utf-8") for p in task.rglob("*") if p.suffix in (".py", ".json", ".md")}
+    spec = transfers.condition(name, files)
+    if spec is None:
+        print(f"{name:20} УСЛОВИЕ НЕ ЧИТАЕТСЯ: проверь поля chunks.json, case.py и solution.py")
+        return False
+    code = Path(tempfile.mkdtemp(prefix=f"content-{name}-"))
+    assemble(task, code, "scratch")
+    spec["code"] = {p.relative_to(code).as_posix(): p.read_text(encoding="utf-8") for p in code.rglob("*.py")}
+    shutil.rmtree(code)
+
+    def law(stream: str) -> dict:
+        d = Path(tempfile.mkdtemp(prefix=f"content-{name}-"))
+        for part in transfers.law_files(spec, stream):
+            for rel, text in part.items():
+                (d / rel).parent.mkdir(parents=True, exist_ok=True)
+                (d / rel).write_text(text, encoding="utf-8")
+        v = transfers.verdict_in(d, sys.executable)
+        shutil.rmtree(d, ignore_errors=True)
+        return v
+    good, naive, hoard = law(spec["solution"]), law(spec["naive"]), law(HOARDER)
+    bad = [text for ok, text in (
+        (not transfers.code_problem(spec["solution"]) and not transfers.code_problem(spec["starter"]), "пример или заготовка не проходят разбор кода"),
+        (good["ok"], f"пример не прошёл: {good['title']}. {good['text']}"),
+        (good.get("size") == spec["size"], f"пример помнит {good.get('size')}, а в chunks.json {spec['size']}"),
+        (naive["kind"] in ("whole", "split", "merge", "empty"), f"наивное решение не поймано по ответу: {naive['title']}. {naive['text']}"),
+        (hoard["kind"] == "memory", f"«запомнить всё» не поймано: {hoard['title']}. {hoard['text']}")) if not ok]
+    print(f"{name:20} " + ("; ".join(bad) if bad else f"пример проходит, помнит {good['size']} из {spec['limit']} · наивное: {naive['title'].lower()}, "
+                           f"{naive['text']} · накопитель пойман"), flush=True)
+    return not bad
+
+
 if __name__ == "__main__":
     cmd, *names = sys.argv[1:] or ["prepare"]
     if cmd == "prepare":
@@ -216,3 +279,6 @@ if __name__ == "__main__":
     elif cmd == "bugs":
         found = sorted(p.parent.name for base in (TASKS, ROOT.parent / "examples") for p in base.glob("*/bugs.json"))
         sys.exit(0 if all([check_bugs(n) for n in names or found]) else 1)
+    elif cmd == "chunks":
+        found = sorted(p.parent.parent.name for base in (TASKS, ROOT.parent / "examples") for p in base.glob("*/chunks/chunks.json"))
+        sys.exit(0 if all([check_chunks(n) for n in names or found]) else 1)

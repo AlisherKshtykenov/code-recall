@@ -59,11 +59,26 @@ def public(a: Attempt, db) -> dict:
             "files": sorted(json.loads(a.files)), "roles": roles, "main_file": main,
             "checks": a.checks, "ref_opened": bool(a.ref_opened), "timeout": t.timeout, "python": py,
             "readme_opened": taskfs.json_list(a.readme_opened), "repeat": is_repeat(a),
+            "summary": checking.summary(a), "old_version": old_version(a),
             "score": a.score, "grade": a.grade, "grade_auto": a.grade_auto, "grade_manual": bool(a.grade_manual),
             "grade_name": review.GRADES.get(a.grade), "grades": review.GRADES, "report": rep,
             "due_at": (lambda r: r.due_at.date().isoformat() if r and r.due_at else None)(review.schedules(db, t).get(mode)),
             "data_link": taskfs.data_link(t.name), "worker": runner.state(f"a{a.id}"),
             "assembly": json.loads(a.assembly or "{}"), "bricks": attempt_bricks(db, a, files)}
+
+
+def old_version(a: Attempt) -> bool:
+    """Задачу изменили, пока попытка была открыта: она идёт по прежним тестам и эталону."""
+    return a.status == "active" and a.task.current is not None and a.version_id != a.task.current.id
+
+
+def paused_row(db, a: Attempt) -> dict:
+    """Отложенная попытка для «Сегодня»: код и время на месте, оценки нет."""
+    ch = json.loads(a.last_check) if a.last_check else None
+    mode = a.mode or "scratch"
+    return {"attempt_id": a.id, "task_id": a.task_id, "name": a.task.name, "title": a.task.title, "mode": mode, "mode_name": taskfs.MODE_NAME[mode],
+            "total_ms": a.total_ms or 0, "touched_at": (a.touched_at or a.started_at).isoformat(timespec="minutes"),
+            "last_check": {"passed": ch["passed"], "total": ch["total"]} if ch and ch.get("total") else None, "old_version": old_version(a)}
 
 
 README_SECTIONS = ("apply", "how")  # «Как применять», «Как работает»
@@ -88,14 +103,16 @@ def attempt_bricks(db, a: Attempt, files: dict) -> list[dict]:
 
 
 OUTCOME = {"active": "в процессе", "checking": "проверяется", "abandoned": "брошена",
-           "passed": "сдана", "partial": "тесты частично"}
+           "passed": "сдана", "partial": "тесты частично", "vacuous": "тесты не подтверждают решение"}
 
 
 def outcome(a: Attempt) -> str:
-    """Статус для журнала: брошена / сдана (все тесты) / тесты частично."""
+    """Пустая функция тоже прошла проверки — результат нельзя отмечать как успех."""
     if a.status != "submitted":
         return a.status
     res = (json.loads(a.report) if a.report else {}).get("result") or {}
+    if res.get("hollow") and res.get("passed") == res.get("total"):
+        return "vacuous"
     return "passed" if res.get("total") and res.get("passed") == res.get("total") else "partial"
 
 
@@ -114,7 +131,16 @@ def journal_row(a: Attempt) -> dict:
             "mode": a.mode or "scratch", "mode_name": taskfs.MODE_NAME[a.mode or "scratch"],
             "total_ms": a.total_ms, "score": a.score, "grade": review.GRADES.get(a.grade),
             "grade_manual": bool(a.grade_manual), "checks": a.checks, "ref_opened": bool(a.ref_opened),
-            "reviews": [review_short(r) for r in a.reviews]}
+            "reviews": [review_short(r) for r in a.reviews], "reason": failure(a) if o in ("partial", "vacuous") else ""}
+
+
+def failure(a: Attempt) -> str:
+    """Почему сдача не засчитана — одной строкой для журнала."""
+    s = checking.summary(a, again=False)
+    if s is None:
+        return ""
+    more = len(s["groups"]) - 1
+    return taskfs.cut(s["text"], 160) if more < 0 else f"упало: {s['groups'][0]['name']}" + (f" и ещё {more}" if more else "")
 
 
 def touch(a: Attempt):
@@ -375,10 +401,12 @@ def _check_job(db, a: Attempt, final: bool) -> str:
 
     def run():
         try:
-            res = checking.run_check(aid, job, code)
+            res = checking.run_check(aid, job, code, final)
         except Exception as e:
             job.note(f"проверка упала: {e}\n")
             res = {"fatal": f"проверка упала: {e}", "tests": [], "passed": 0, "total": 0, "broken": 0}
+        if job.stopped:
+            res["stopped"] = True
         checking.close_run(run_id, res, job.stopped)
         with SessionLocal() as db:  # последний результат тестов — виден и у брошенной попытки
             a = db.get(Attempt, aid)
@@ -448,19 +476,34 @@ def submit(aid: int, body: TimeIn, db=Depends(get_db)):
     return {"job": _check_job(db, a, final=True)}
 
 
+@router.post("/attempts/{aid}/pause")
+def pause(aid: int, body: TimeIn | None = None, db=Depends(get_db)):
+    """Уход со страницы: попытка отложена. Код и время остаются, оценки нет: о памяти закрытая вкладка не говорит."""
+    a = load(db, aid)
+    if a.status != "active":
+        return {"ok": True, "status": a.status}
+    a.total_ms = max(a.total_ms or 0, body.total_ms if body else 0)
+    sync_files(db, a)
+    runner.stop(f"a{aid}")
+    return {"ok": True, "status": a.status}
+
+
 class AbandonIn(BaseModel):
     total_ms: int = 0
+    reason: str = "forgot"  # forgot — «Не помню»; restart — начать заново (без оценки)
 
 
 @router.post("/attempts/{aid}/abandon")
 def abandon(aid: int, body: AbandonIn | None = None, db=Depends(get_db)):
-    """«Сбросить» или уход со страницы: попытка в историю как «брошена» с кодом всех файлов на этот
-    момент и временем. В FSRS — как «забыл»."""
+    """Закончить без сдачи: попытка в историю как «брошена», с кодом и временем. «Не помню» для повторений — «забыл»,
+    «начать заново» расписание не трогает."""
+    if body and body.reason not in ("forgot", "restart"):
+        raise HTTPException(400, "reason: forgot или restart")
     a = load(db, aid)
     if a.status != "active":
         return {"ok": True, "status": a.status}  # повторный сигнал (например, при закрытии вкладки)
     sync_files(db, a)
-    abandon_attempt(db, a, body.total_ms if body else 0)
+    abandon_attempt(db, a, body.total_ms if body else 0, forgot=not body or body.reason == "forgot")
     runner.stop(f"a{aid}")
     return {"ok": True, "status": a.status}
 
@@ -486,11 +529,11 @@ def untouched(db, a: Attempt) -> bool:
         return False
 
 
-def abandon_attempt(db, a: Attempt, total_ms: int = 0):
+def abandon_attempt(db, a: Attempt, total_ms: int = 0, forgot: bool = True):
     a.total_ms = max(a.total_ms, total_ms or 0)
     a.status = "abandoned"
-    a.finished_at = datetime.now()
-    a.grade = a.grade_auto = None if untouched(db, a) else 1  # нетронутая попытка остаётся в журнале, но повтор не сдвигает
+    a.finished_at, a.rule = datetime.now(), 2
+    a.grade = a.grade_auto = 1 if forgot and not untouched(db, a) else None  # нетронутая попытка остаётся в журнале, но повтор не сдвигает
     review.replay(db, a.task)
     db.commit()
 
@@ -588,14 +631,14 @@ def task_check(tid: int, mode: str | None = None, db=Depends(get_db)):
     job = runner.new_job("check")
     job.owner = f"t{tid}"
     job.state = "running"
-    name, timeout = t.name, t.timeout
+    name, timeout, roles = t.name, t.timeout, json.loads(t.current.roles or "{}") if t.current else {}
     py = dev_args(t)["python"]
 
     def go():
         import shutil
         files = taskfs.snapshot(name)
         modes = [mode] if mode else taskfs.modes_of(files)
-        tests, fatal, per_mode = [], None, {}
+        tests, fatal, per_mode, hollow = [], None, {}, []
         for m in modes:
             job.note(f"=== эталон · {taskfs.MODE_NAME.get(m, m)} ===\n", "stdout")
             with SessionLocal() as db:  # эталон режима + кирпичики-эталоны + контрактные тесты слота
@@ -616,13 +659,15 @@ def task_check(tid: int, mode: str | None = None, db=Depends(get_db)):
             per_mode[m] = {"passed": sum(x["status"] == "pass" for x in got), "total": len(got), "fatal": res.get("fatal")}
             fatal = fatal or res.get("fatal")
             tests += got
+            if got and all(x["status"] == "pass" for x in got) and checking.hollow_files(name, tid, files, roles, py, timeout, m):
+                hollow.append(taskfs.MODE_NAME[m])
         with SessionLocal() as db:  # для значка тестов эталона на карточках конструктора
             from .db import get_setting, set_setting
             seen = json.loads(get_setting(db, f"reftests:{tid}", "{}") or "{}")
             seen.update({m: [v["passed"], v["total"]] for m, v in per_mode.items()})
             set_setting(db, f"reftests:{tid}", json.dumps(seen))
             db.commit()
-        job.finish({"status": "ok", "check": {"tests": tests, "fatal": fatal, "modes": per_mode,
+        job.finish({"status": "ok", "check": {"tests": tests, "fatal": fatal, "modes": per_mode, "hollow": hollow,
                                                "passed": sum(x["status"] == "pass" for x in tests), "total": len(tests)}})
 
     threading.Thread(target=go, daemon=True).start()

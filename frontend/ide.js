@@ -249,6 +249,7 @@ async function openIDE(root, cfg) {
     try {
       await api(`${cfg.base}/file`, { method: "PUT", json: { path, content: m.getValue() } });
       ide.savedVersion[path] = v;
+      if (!ide.alive) return;  // редактор закрыли, пока шло сохранение: рисовать уже негде
       renderTabs();
       $("#sb-saved", root).textContent = `сохранено ${new Date().toLocaleTimeString("ru", { hour: "2-digit", minute: "2-digit" })}`;
     } catch (e) { toast(`не сохранено ${path}: ${e.message}`, true); }
@@ -446,7 +447,8 @@ async function openIDE(root, cfg) {
   ide.showTests = check => {
     const tv = $('[data-cv="tests"]', root);
     const files = Object.keys(ide.models), code = Object.fromEntries(files.map(f => [f, ide.models[f].getValue()]));
-    tv.innerHTML = testsHtml(check, { files, code, grouped: true, checkNo: ide.checkCount });
+    tv.innerHTML = (check?.hollow?.length ? `<p class="warn small">Эти тесты проходит и пустая функция (${check.hollow.map(esc).join(", ")}): сдача по ним не попадёт в повторения. Допиши проверку, которая ловит неверный ответ.</p>` : "")
+      + testsHtml(check, { files, code, grouped: true, checkNo: ide.checkCount });
     const head = $("#con-tabs [data-ct=tests]", root);
     if (head) head.innerHTML = `Тесты <span class="faint small">${check ? testsCount(check) : "—"}</span>`;
     $$("[data-loc]", tv).forEach(b => b.onclick = () => {
@@ -622,8 +624,9 @@ async function openIDE(root, cfg) {
   }
   for (const p of cfg.open || []) await ide.open(p);
   ide.dispose = () => {
-    ide.alive = false;
+    Object.values(saveTimers).forEach(clearTimeout);
     ide.saveAll();
+    ide.alive = false;
     disposeDiff();  // сначала редакторы, потом модели — иначе Monaco ругается
     ide.editor && ide.editor.dispose();
     Object.values(ide.models).forEach(m => m.dispose());

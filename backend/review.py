@@ -11,7 +11,6 @@ from types import SimpleNamespace
 from .db import Attempt, BrickEvent, ReviewSession, Task
 
 GRADES = {1: "забыл", 2: "трудно", 3: "нормально", 4: "легко"}
-THRESHOLDS = [(90, 4), (70, 3), (50, 2), (0, 1)]
 
 # FSRS-4.5, параметры по умолчанию; повтор в тот же день — краткосрочная формула FSRS-5
 W = [0.4872, 1.4003, 3.7145, 13.8206, 5.1618, 1.2298, 0.8975, 0.031, 1.6474, 0.1367,
@@ -68,6 +67,8 @@ def _replay_mode(db, task: Task, mode: str):
     due = datetime.combine((last + timedelta(days=days)).date(), datetime.min.time())
     if getattr(rows[-1], "brick_failed", False):  # кирпичик упал внутри составной задачи — повторить его сегодня
         due = datetime.combine(last.date(), datetime.min.time())
+    if rows[-1].grade == 1 and getattr(rows[-1], "rule", 1) == 2:  # не далось — завтра же, какой бы долгой ни была история
+        due = min(due, datetime.combine((last + timedelta(days=1)).date(), datetime.min.time()))
     after = [s for s in sessions if s.finished_at > last]
     if after:  # последнее событие — работа над ошибками: её итог задаёт дату повтора
         day = after[-1].finished_at.date() + timedelta(days=1 if after[-1].status == "passed" else 0)
@@ -133,10 +134,6 @@ def mode_status(row) -> str:
     return "due" if row.due_at.date() <= datetime.now().date() else "solved"
 
 
-def score_grade(score) -> int:
-    return next(g for t, g in THRESHOLDS if (score or 0) >= t)
-
-
 def task_status(t: Task) -> str:
     """new — ещё не решал; due — пора повторить; solved — решено, повтор позже."""
     if t.due_at is None:
@@ -164,20 +161,24 @@ def weak_bricks(db, t: Task, by_name: dict, today) -> list[str]:
 
 def _reason(db, t: Task, mode: str, last, today) -> str:
     """Почему эта пара (задача, режим) сегодня в списке."""
+    from . import taskfs
     ago = (today - last.finished_at.date()).days
     lastrev = max((rv for at in t.attempts if (at.mode or "scratch") == mode for rv in at.reviews if rv.status in ("passed", "failed")),
                   key=lambda r: r.finished_at, default=None)
     if last.status == "brick":
         parent = db.get(Task, last.event.parent_task_id)
-        return (f"{t.title}: ошибка в задаче «{parent.title if parent else '?'}»" + (f" — {last.event.note}" if last.event.note else "")
+        note = (last.event.note or "").split("; ")[0]
+        return (f"{t.title}: ошибка в задаче «{parent.title if parent else '?'}»" + (f" — {taskfs.cut(note, 90)}" if note else "")
                 if not last.event.passed else f"написан в задаче «{parent.title if parent else '?'}» — тесты прошли")
     if lastrev and lastrev.finished_at > last.finished_at:
         return ("работа над ошибками пройдена — закрепляем на следующий день" if lastrev.status == "passed"
                 else "работа над ошибками не пройдена — повторить сегодня")
     if last.status == "abandoned":
         return "прошлая попытка брошена"
-    if last.grade <= 2:
-        return f"прошлый раз ошибся: «{GRADES[last.grade]}», оценка {last.score}"
+    if last.grade == 1:
+        return f"прошлый раз не решил, оценка {last.score}"
+    if last.grade == 2:
+        return f"прошлый раз далось трудно, оценка {last.score}"
     return f"давно не повторял: {ago} дн."
 
 
@@ -252,5 +253,7 @@ def today_lists(db) -> dict:
                 upcoming.append(item)
     overdue.sort(key=lambda x: x["due_at"])
     upcoming.sort(key=lambda x: x["due_at"])
-    from . import drills
-    return {"overdue": overdue, "due": due, "new": new, "upcoming": upcoming, "reviews": reviews, "drill": drills.suggestion(db, tasks)}
+    from . import attempts, drills
+    paused = [attempts.paused_row(db, a) for a in db.query(Attempt).filter_by(status="active").order_by(Attempt.touched_at.desc())
+              if not attempts.untouched(db, a)]
+    return {"paused": paused, "overdue": overdue, "due": due, "new": new, "upcoming": upcoming, "reviews": reviews, "drill": drills.suggestion(db, tasks)}

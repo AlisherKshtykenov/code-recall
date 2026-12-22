@@ -35,6 +35,8 @@ The app uses the **FSRS** spaced-repetition scheduler to decide when you should 
 - 🔍 **Semantic diff**: compares your code with the reference by meaning (`ast.parse → ast.unparse`), so whitespace, comments and quote style don't count as differences.
 - 🔁 **"Fix your mistakes" loop**: 1) read the diff, 2) retype the code with the reference visible (paste is disabled), 3) write it from memory. Only step 3 affects the schedule.
 - 🔎 **Investigations**: working code with one planted defect. Prove it with your own test, which must pass on the correct code and fail on the broken one, then fix it. 34 hand-written defects in 21 tasks.
+- 🧩 **In chunks**: the same algorithm when data arrives in parts and only a few numbers may be remembered. No answer key: your code is checked against the whole-data function on many splits, and the shortest counterexample is shown. 6 tasks.
+- ⏱ **Sessions**: Today builds a review queue for 10, 20 or 40 minutes, what you failed or most likely forgot first.
 - 📊 **Journal and stats**: every attempt is saved, including abandoned ones, with a check-by-check history, a score breakdown and charts of time and score over attempts.
 - 📈 **No notebooks needed**: call `show(df)` or `show(fig)`, or use plain `plt.show()`, and tables and plots appear in the output panel.
 - 🤖 **Optional LLM review** (Ollama locally or Groq), off by default and never part of the score.
@@ -69,6 +71,7 @@ quicksort/
   reference/scratch/      reference solution written from scratch
   starter/                optional starting code
   bugs.json               optional defects for investigations
+  chunks/                 optional "in chunks" variant: same algorithm, data arrives in parts
   tests/test_*.py         shared tests (both modes must pass)
   tests/library/          checks for Library mode (the right function is called, the right kwargs are passed)
   tests/scratch/          checks for scratch mode (forbidden names, gradients compared with torch)
@@ -86,7 +89,7 @@ score = 100 · passed / counted tests
         − 10 if you took >20% longer than last time
 ```
 
-The score maps to an FSRS grade (easy / good / hard / again), and the next review date is recalculated from your full history.
+The FSRS grade does not depend on the score: wrong code or an opened reference is *again*, correct code after more than two wrong checks is *hard*, correct code is *good*, and only you can set *easy*. If an empty function also passes the tests, the attempt gets no grade. The next review date is recalculated from your full history.
 
 ## Stack
 
