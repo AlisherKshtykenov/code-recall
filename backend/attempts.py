@@ -103,14 +103,16 @@ def attempt_bricks(db, a: Attempt, files: dict) -> list[dict]:
 
 
 OUTCOME = {"active": "в процессе", "checking": "проверяется", "abandoned": "брошена",
-           "passed": "сдана", "partial": "тесты частично"}
+           "passed": "сдана", "partial": "тесты частично", "vacuous": "тесты не подтверждают решение"}
 
 
 def outcome(a: Attempt) -> str:
-    """Статус для журнала: брошена / сдана (все тесты) / тесты частично."""
+    """Пустая функция тоже прошла проверки — результат нельзя отмечать как успех."""
     if a.status != "submitted":
         return a.status
     res = (json.loads(a.report) if a.report else {}).get("result") or {}
+    if res.get("hollow") and res.get("passed") == res.get("total"):
+        return "vacuous"
     return "passed" if res.get("total") and res.get("passed") == res.get("total") else "partial"
 
 
@@ -129,11 +131,11 @@ def journal_row(a: Attempt) -> dict:
             "mode": a.mode or "scratch", "mode_name": taskfs.MODE_NAME[a.mode or "scratch"],
             "total_ms": a.total_ms, "score": a.score, "grade": review.GRADES.get(a.grade),
             "grade_manual": bool(a.grade_manual), "checks": a.checks, "ref_opened": bool(a.ref_opened),
-            "reviews": [review_short(r) for r in a.reviews], "reason": failure(a) if o == "partial" else ""}
+            "reviews": [review_short(r) for r in a.reviews], "reason": failure(a) if o in ("partial", "vacuous") else ""}
 
 
 def failure(a: Attempt) -> str:
-    """Чем кончилась неудачная сдача — одной строкой для журнала."""
+    """Почему сдача не засчитана — одной строкой для журнала."""
     s = checking.summary(a, again=False)
     if s is None:
         return ""

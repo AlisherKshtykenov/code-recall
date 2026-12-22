@@ -136,14 +136,14 @@ async function viewToday() {
 
   // ---- главный блок
   const begun = new Set(arr(t.paused).map(a => a.attempt_id));
-  const item = (r, i) => `<li><span class="s-n ${r.state || ""}">${r.state === "done" ? ICON.check : r.state === "failed" ? "!" : i + 1}</span>
+  const item = (r, i) => `<li><span class="s-n ${r.state || ""}">${r.state === "done" ? ICON.check : r.state === "failed" ? "!" : r.state === "vacuous" ? "?" : i + 1}</span>
       <div class="tr-main"><div class="s-name"><a class="row-link mono" href="#/task/${r.id}">${esc(r.name || r.title)}</a>${modeBadge(r.mode, { short: true })}</div>
         <div class="muted small">${esc(r.state ? stateText(r) : r.why)}${!r.state && begun.has(r.active_attempt) ? " · уже начата" : ""}</div>${r.state && r.state !== "todo" ? "" : hintsHtml(r.reason)}</div>
       <span class="s-min ${r.median_ms ? "" : "faint"}">${minText(r.median_ms)}</span></li>`;
   const listHtml = items => `<ol class="s-list">${items.slice(0, 7).map(item).join("")}</ol>${items.length > 7 ? `<details class="s-more"><summary>и ещё ${items.length - 7}</summary><ol class="s-list">${items.slice(7).map((r, i) => item(r, i + 7)).join("")}</ol></details>` : ""}`;
   const known = p.items.reduce((sum, r) => sum + (r.median_ms || 0), 0), mins = Math.round(known / 60000), dark = p.items.filter(r => !r.median_ms).length;
   const seg = `<div class="row s-pick"><span class="muted small" id="s-pick-l">Сколько есть времени</span><div class="seg" role="group" aria-labelledby="s-pick-l">${MINUTES.map(([m, n]) => `<button data-min="${m}" class="${m === s.minutes ? "sel" : ""}" aria-pressed="${m === s.minutes}">${n}</button>`).join("")}</div></div>`;
-  const longRow = p.long.length && !cur ? `<div class="s-long">${p.long.map(r => `<div><span>${p.over ? "ещё длиннее" : "не влезает"}: <b class="mono">${esc(r.name)}</b> <span class="muted">· ${MODE_NAME[r.mode]}, ${minText(r.median_ms)}</span></span><button class="small" data-go="${r.id}" data-mode="${r.mode}">Начать</button></div>`).join("")}</div>` : "";
+  const longRow = p.long.length && !cur ? `<div class="s-long">${p.long.map(r => `<div><span>не влезает: <b class="mono">${esc(r.name)}</b> <span class="muted">· ${MODE_NAME[r.mode]}, ${minText(r.median_ms)}</span></span><button class="small" data-go="${r.id}" data-mode="${r.mode}">Начать</button></div>`).join("")}</div>` : "";
   const upload = `<button class="primary" id="t-upload">${ICON.upload}Загрузить папки</button><a class="btn" href="#/builder">${ICON.plus}Новая задача</a>`;
   let main;
   if (cur) {
@@ -162,7 +162,7 @@ async function viewToday() {
       ${first ? `${listHtml([first])}<footer><button class="${s.done_today ? "" : "primary"}" id="s-start">${ICON.play}Взять новую: ${esc(first.name)}</button></footer>` : ""}</section>`;
   } else {
     main = `<section class="tcard sess"><header><h1>Занятие ${mins ? `≈${mins} ${plural(mins, "минута", "минуты", "минут")}` : ""}${dark ? `<span class="muted s-dark">${mins ? "и " : ""}${dark} ${plural(dark, "задача", "задачи", "задач")} без оценки времени</span>` : ""}</h1><span class="grow"></span>${seg}</header>
-      ${p.over ? `<p class="s-note warn">Короче ${s.minutes} минут ничего нет: взята самая короткая, она длиннее.</p>` : ""}
+      ${p.over ? `<p class="s-note warn">За ${s.minutes} минут не уложиться. Выбрана самая короткая из доступных задач с учётом зависимостей.</p>` : ""}
       ${listHtml(p.items)}<footer><button class="primary" id="s-start">${ICON.play}Начать занятие</button></footer>${longRow}</section>`;
   }
   const pausedRow = a => { const c = a.last_check, full = c && c.total && c.passed === c.total;
@@ -206,6 +206,7 @@ async function viewToday() {
 // что стало с задачей занятия — одной фразой
 function stateText(x) {
   return { todo: "ещё не начата", active: `начата, ${fmtMs(x.total_ms)} в работе`, checking: "проверяется", gone: "задача удалена",
+    vacuous: "тесты проходят даже на пустой функции, решение не подтверждено",
     done: `сдана: «${x.grade || "без уровня"}»${x.due_at ? `, ${backText(x.due_at)}` : ""}`,
     failed: `не далась${x.due_at ? `, ${backText(x.due_at)}` : ""}` }[x.state] || x.state;
 }
@@ -215,14 +216,14 @@ async function viewSession() {
     view.innerHTML = `<div class="session-page"><div class="card">${emptyState({ icon: "clock", title: "Занятия сейчас нет", text: "Состав и время выбираются на экране «Сегодня».", actions: '<a class="btn primary" href="#/today">К «Сегодня»</a>' })}</div></div>`;
     return;
   }
-  const next = cur.items.find(toDo), passed = cur.items.filter(x => x.state === "done" || x.state === "failed"), spent = passed.reduce((n, x) => n + x.total_ms, 0);
+  const next = cur.items.find(toDo), passed = cur.items.filter(x => ["done", "failed", "vacuous"].includes(x.state)), spent = passed.reduce((n, x) => n + x.total_ms, 0);
   const failed = cur.items.filter(x => x.state === "failed").length;
   const more = arr(s.more)[0];
   view.innerHTML = `<div class="session-page">
     <div class="page-head"><div class="muted">${cur.finished ? "Занятие закончено" : next ? "Занятие идёт" : "Занятие пройдено"}</div>
       <h1 class="big">Пройдено ${cur.done} из ${cur.items.length}${failed ? `, не далось ${failed}` : ""}</h1>
       <div class="row">${pips(cur)}<span class="muted">${passed.length ? `${fmtMs(spent)} за работой` : "пока ничего не сдано"}${next && !cur.finished ? ` · ${leftText(cur)}` : ""}</span></div></div>
-    <section class="tcard sess"><ol class="s-list">${cur.items.map((x, i) => `<li><span class="s-n ${x.state}">${x.state === "done" ? ICON.check : x.state === "failed" ? "!" : i + 1}</span>
+    <section class="tcard sess"><ol class="s-list">${cur.items.map((x, i) => `<li><span class="s-n ${x.state}">${x.state === "done" ? ICON.check : x.state === "failed" ? "!" : x.state === "vacuous" ? "?" : i + 1}</span>
         <div class="tr-main"><div class="s-name">${x.state === "gone" ? `<span class="mono faint">${esc(x.name || x.title)}</span>` : `<a class="row-link mono" href="#/${x.attempt_id ? `attempt/${x.attempt_id}` : `task/${x.id}`}">${esc(x.name || x.title)}</a>`}${modeBadge(x.mode, { short: true })}</div>
           <div class="muted small">${esc(stateText(x))}</div></div>
         ${toDo(x) ? `<span class="s-min">${minText(x.median_ms)}</span>` : passed.includes(x) ? `<span class="s-min">${fmtMs(x.total_ms)}</span>` : ""}</li>`).join("")}</ol>
@@ -573,7 +574,7 @@ async function bindDataPrompt(taskId, ide) {
 }
 
 // ---------------- Журнал ----------------
-const JSTATUS = { fixed: "ok", solved: "ok", gave_up: "warn", active: "warn", checking: "warn", abandoned: "err", passed: "ok", partial: "warn", failed: "err" };
+const JSTATUS = { fixed: "ok", solved: "ok", gave_up: "warn", active: "warn", checking: "warn", abandoned: "err", passed: "ok", vacuous: "warn", partial: "warn", failed: "err" };
 
 // «брошена» сервера — попытка, законченная без сдачи: «не помню» или «начать заново»
 const attemptWord = r => r.status === "abandoned" && r.type !== "review" && r.type !== "drill" ? "не сдана" : r.status_name;
@@ -597,8 +598,8 @@ async function journalTable(box, opts = {}, filter = "") {
       <td class="mono-num">${r.score ?? '<span class="faint">—</span>'}</td><td class="mono muted">${fmtMs(r.total_ms)}</td>
       <td class="muted">${r.checks}</td><td>${["drill", "transfer"].includes(r.type) ? '<span class="faint">—</span>' : r.ref_opened ? `<span class="warn small">${r.type === "review" ? "подглядывал" : "да"}</span>` : '<span class="faint">нет</span>'}</td>
       <td class="jr-why">${r.reason ? esc(r.reason) : '<span class="faint">—</span>'}</td>
-      <td style="text-align:right">${r.type === "attempt" && ["abandoned", "partial", "passed"].includes(r.status)
-        ? `<button class="small ${r.status === "passed" ? "link" : ""}" data-review="${r.id}">Работа над ошибками</button>` : ""}</td></tr>`; }).join("")}
+      <td style="text-align:right">${r.type === "attempt" && ["abandoned", "partial", "passed", "vacuous"].includes(r.status)
+        ? `<button class="small ${["passed", "vacuous"].includes(r.status) ? "link" : ""}" data-review="${r.id}">Работа над ошибками</button>` : ""}</td></tr>`; }).join("")}
     </tbody></table></div>` : emptyState({ icon: "files", title: "Записей нет", text: filter ? "По этому фильтру пусто." : "Попытки, работа над ошибками и расследования появятся здесь." })}`;
   $$("[data-f]", box).forEach(b => b.onclick = () => journalTable(box, opts, b.dataset.f));
   $$("tr[data-open]", box).forEach(tr => tr.onclick = e => { if (!e.target.closest("button")) location.hash = tr.dataset.open; });
@@ -703,6 +704,7 @@ const scoreFormula = w => `оценка = 100 · прошедшие / учтён
 
 async function reportPage(a) {
   const rep = a.report, hist = arr(rep.history), sum = reportSummary(a), solved = sum.kind === "solved";
+  const weak = sum.kind === "vacuous", calm = solved || weak;  // слабые тесты — не ошибка в коде: винить некого
   const prev = hist.length > 1 ? hist[hist.length - 2] : null;
   const [today, refs, cur] = await Promise.all([api("/api/today").catch(() => null), api(`/api/attempts/${a.id}/reference`, { method: "POST" }).catch(() => ({ files: {} })), sessionNow()]);
   const next = !cur && today && [...today.overdue, ...today.due, ...today.new].find(x => x.id !== a.task_id);
@@ -714,20 +716,20 @@ async function reportPage(a) {
   const dt = prev?.total_ms != null ? prev.total_ms - a.total_ms : null, extra = extraWarnings(a);
   const fact = (name, value, note = "") => `<div><div class="muted small">${name}</div><div class="fact">${value}</div>${note ? `<div class="faint small">${note}</div>` : ""}</div>`;
   view.innerHTML = `<div class="report-page"><div id="rp-bar"></div>
-    <div class="row page-head"><div><div class="muted">${a.outcome === "passed" ? "Сдано" : "Сдано частично"} ${fmtDate(a.finished_at)}${hist.length ? ` · попытка ${hist.length}` : ""}</div>
+    <div class="row page-head"><div><div class="muted">${a.outcome === "vacuous" ? "Недостаточно проверок" : a.outcome === "passed" ? "Сдано" : "Сдано частично"} ${fmtDate(a.finished_at)}${hist.length ? ` · попытка ${hist.length}` : ""}</div>
       <div class="row"><h1 style="margin:0">${esc(a.title)}</h1>${modeBadge(a.mode)}</div></div><span class="grow"></span>
       <a class="btn link" href="#/task/${a.task_id}">К задаче</a><a class="btn link" href="#/attempt/${a.id}/code">Код в редакторе</a></div>
-    <section class="card rv ${solved ? "ok" : "bad"}">
-      <h2 class="rv-text">${solved ? ICON.check : ICON.x}<span>${esc(sum.text)}</span></h2>
+    <section class="card rv ${solved ? "ok" : weak ? "weak" : "bad"}">
+      <h2 class="rv-text">${solved ? ICON.check : weak ? ICON.flask : ICON.x}<span>${esc(sum.text)}</span></h2>
       ${sum.note ? `<p class="rv-msg mono">${esc(sum.note)}</p>` : ""}${groupsHtml(sum, a)}${sameHtml(sum)}
-      <div class="row rv-acts">${solved ? "" : '<button class="primary" id="rp-work">Работа над ошибками</button>'}
-        ${written.length ? `<button id="rp-first">${solved ? "Сравнить с эталоном" : "Показать первое отличие"}</button>` : ""}
-        ${solved ? '<span id="rp-transfer"></span><button class="link" id="rp-work">Работа над ошибками</button>' : ""}
-        ${solved || !written.length ? "" : '<span class="faint small">сначала попробуй найти причину сам</span>'}</div></section>
+      <div class="row rv-acts">${calm ? "" : '<button class="primary" id="rp-work">Работа над ошибками</button>'}
+        ${written.length ? `<button id="rp-first">${calm ? "Сравнить с эталоном" : "Показать первое отличие"}</button>` : ""}
+        ${calm ? '<span id="rp-transfer"></span><button class="link" id="rp-work">Работа над ошибками</button>' : ""}
+        ${calm || !written.length ? "" : '<span class="faint small">сначала попробуй найти причину сам</span>'}</div></section>
     <section class="card rv-back"><div class="grow"><h2>${a.due_at ? backText(a.due_at).replace(/^./, c => c.toUpperCase()) : "Повтор не назначен"}</h2>
         <p class="muted">${esc(sum.grade_why || "")}${a.grade_manual ? `${sum.grade_why ? " · " : ""}уровень поставлен вручную` : ""}</p></div>
       <div>${gradeButtons(a)}<div class="faint small">Не согласен — выбери уровень, дата пересчитается</div></div></section>
-    ${next ? `<div class="row rv-next"><button class="${solved ? "primary" : ""}" id="rp-next">Следующая: ${esc(next.name || next.title)}</button></div>` : ""}
+    ${next ? `<div class="row rv-next"><button class="${calm ? "primary" : ""}" id="rp-next">Следующая: ${esc(next.name || next.title)}</button></div>` : ""}
     ${extra.length ? `<ul class="plain">${extra.map(x => `<li class="${x.level}">${esc(x.text)}</li>`).join("")}</ul>` : ""}
     ${a.reviews?.length ? `<div class="card">${reviewsProgressHtml(a.reviews)}</div>` : ""}
     ${written.length ? `<details class="tcard" id="rp-cmp"><summary><h2>Сравнение с эталоном</h2><span class="grow"></span></summary><div id="rp-judge">${judgeHtml(rep)}</div>
@@ -747,7 +749,7 @@ async function reportPage(a) {
 
 ${esc(scoreFormula(rep.weights || {}))}</div></details></div></details>
   </div>`;
-  const bar = sessionBar(cur, a, solved);
+  const bar = sessionBar(cur, a, calm);
   if (bar) $("#rp-bar").replaceWith(bar);
   const spark = (el, vals, fmt) => {
     if (!vals.length) return;
@@ -798,7 +800,7 @@ ${esc(scoreFormula(rep.weights || {}))}</div></details></div></details>
 }
 
 // ---------------- Решение (IDE) ----------------
-const OUTCOME_TITLE = { abandoned: "не сдана", passed: "сдана", partial: "тесты частично", checking: "проверяется" };
+const OUTCOME_TITLE = { abandoned: "не сдана", passed: "сдана", vacuous: "недостаточно проверок", partial: "тесты частично", checking: "проверяется" };
 
 async function viewAttempt(id, sub) {
   let a = await api(`/api/attempts/${id}`);
@@ -1337,7 +1339,7 @@ async function viewStats() {
     </div></div>`;
   $$(".st-weak [data-t]").forEach(tr => tr.onclick = () => { location.hash = `#/task/${tr.dataset.t}`; });
   const show = async tid => {
-    const list = (await api(`/api/tasks/${tid}/attempts`)).filter(a => ["passed", "partial"].includes(a.status)).reverse().slice(-8);
+    const list = (await api(`/api/tasks/${tid}/attempts`)).filter(a => ["passed", "partial", "vacuous"].includes(a.status)).reverse().slice(-8);
     const sc = list.map(a => a.score ?? 0), tm = list.map(a => Math.round((a.total_ms || 0) / 60000));
     const line = (vals, cls) => { if (!vals.length) return ""; const W = 300, H = 70, mx = Math.max(...vals), mn = Math.min(...vals);
       const x = i => vals.length === 1 ? W / 2 : i * W / (vals.length - 1), y = v => H - 8 - (mx === mn ? .5 : (v - mn) / (mx - mn)) * (H - 16);

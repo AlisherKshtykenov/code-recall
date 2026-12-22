@@ -23,7 +23,7 @@ async function transferBlock(box, t) {
 // отчёт о попытке: после верной сдачи «с нуля» — та же задача по кускам
 async function transferOffer(box, a) {
   const r = a.report?.result;
-  if (!box || (a.mode || "scratch") !== "scratch" || !r?.total || r.passed !== r.total) return;
+  if (!box || (a.mode || "scratch") !== "scratch" || !r?.total || r.hollow || r.passed !== r.total) return;
   const s = await api(`/api/transfers/suggest?task_id=${a.task_id}`).catch(() => null);
   if (!s?.available || !document.body.contains(box)) return;
   box.innerHTML = `<button title="${esc(s.title)}">То же по кускам</button>`;

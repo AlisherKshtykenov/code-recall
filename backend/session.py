@@ -54,10 +54,21 @@ def by_risk(rows: list[dict], now) -> list[dict]:
     return out
 
 
-def one_more(rows: list[dict], new: list[dict], now) -> list[dict]:
-    """«Ещё одну»: занятие уже пройдено, поэтому самая короткая из тех, у которых не ждут повтора свои кирпичики."""
-    waiting = {r["id"] for r in rows}
-    ready = [r for r in by_risk(rows, now) if not waiting & (set(r.get("needs", ())) - {r["id"]})]
+def _blocked(row, waiting, libraries):
+    """Учитываем только тех предшественников, которым уже пора на повтор."""
+    needs = set(row.get("needs", ())) - {row["id"]}
+    return bool(needs & waiting) or (row["mode"] == "scratch" and row["id"] in libraries)
+
+
+def one_more(rows: list[dict], new: list[dict], now, undone: list[dict] = ()) -> list[dict]:
+    """«Ещё одну»: самая короткая из тех, у которых не ждут повтора свои кирпичики. undone — несделанное из текущего
+    занятия: второй раз его не предлагаем, но собранное из него тоже ждёт."""
+    waiting = {r["id"] for r in (*rows, *undone)}
+    libraries = {r["id"] for r in (*rows, *undone) if r["mode"] == "library"}
+    order = by_risk(rows, now)
+    ready = [r for r in order if not _blocked(r, waiting, libraries)]
+    if not ready and not undone:
+        ready = order[:1]  # ждут друг друга по кругу: порядок уже выбран в by_risk
     return sorted(ready, key=lambda r: r.get("median_ms") or float("inf"))[:1] or easiest(new)[:1]
 
 
@@ -72,20 +83,26 @@ def plan(rows: list[dict], minutes: int, new: list[dict] = (), now: datetime | N
     потому что короче ничего нет; fresh — повторять нечего, взята новая."""
     order, limit = by_risk(rows, now or datetime.now()), minutes * 60_000
     items, used, unknown = [], 0, False
+    deferred, libraries = set(), set()
+    fallback = None
     for r in order:
         ms = r.get("median_ms")
-        if not limit:
-            items.append(r)
-        elif not ms:  # сколько займёт, неизвестно: не больше одной, и только если время ещё есть
-            if not unknown and used < limit:
+        # by_risk ставит предшественников раньше. Если пропустили один из них,
+        # откладываем и зависящие от него задачи, включая следующие уровни.
+        if not _blocked(r, deferred, libraries):
+            if not limit or (ms and used + ms <= limit) or (not ms and not unknown and used < limit):
                 items.append(r)
-                unknown = True
-        elif used + ms <= limit:
-            items.append(r)
-            used += ms
+                used += ms or 0
+                unknown = unknown or not ms
+                continue
+            if not items and (fallback is None or ms < fallback["median_ms"]):
+                fallback = r
+        deferred.add(r["id"])
+        if r["mode"] == "library":
+            libraries.add(r["id"])
     over = fresh = False
-    if order and not items:
-        items, over = [min(order, key=lambda r: r["median_ms"])], True
+    if not items and fallback is not None:
+        items, over = [fallback], True
     if not order and new:
         items, fresh = easiest(new)[:1], True
     left = [r for r in order if r not in items]
@@ -106,8 +123,8 @@ def _why(row: dict, days) -> str:
     return f"не повторял {days} дн." if days else "повторял сегодня"
 
 
-def candidates(db, skip=()) -> tuple[list[dict], list[dict]]:
-    """(пора повторить, новые) — из списков «Сегодня», с данными для отбора. skip — пары (задача, режим) мимо."""
+def candidates(db) -> tuple[list[dict], list[dict]]:
+    """(пора повторить, новые) — из списков «Сегодня», с данными для отбора."""
     lists, now = review.today_lists(db), datetime.now()
 
     def rich(r, is_new):
@@ -125,7 +142,7 @@ def candidates(db, skip=()) -> tuple[list[dict], list[dict]]:
         return row
 
     def pick(rows, is_new):
-        return [rich(r, is_new) for r in rows if (r["id"], r["mode"]) not in skip]
+        return [rich(r, is_new) for r in rows]
 
     return pick([*lists["overdue"], *lists["due"]], False), pick(lists["new"], True)
 
@@ -180,6 +197,8 @@ def _state(db, item: dict, start: datetime) -> dict:
     if done or forgot:
         a = max(done or forgot, key=lambda x: x.finished_at)
         out["state"] = "done" if done and a.grade != 1 else "failed"
+        if done and a.grade is None and (taskfs.json_dict(a.report).get("result") or {}).get("hollow"):
+            out["state"] = "vacuous"
     elif live:
         a = live[-1]
         out["state"] = a.status
@@ -192,6 +211,12 @@ def _state(db, item: dict, start: datetime) -> dict:
     return out
 
 
+def _undone(cur: dict | None, due: list[dict]) -> list[dict]:
+    """Что в занятии ещё не сделано и при этом пора повторить. Кирпичик, которому не срок, никого не держит."""
+    pairs = {(r["id"], r["mode"]) for r in due}
+    return [x for x in (cur or {}).get("items", ()) if x["state"] in ("todo", "active", "checking") and (x["id"], x["mode"]) in pairs]
+
+
 def _current(db) -> dict | None:
     s = _saved(db)
     if s is None:
@@ -200,7 +225,7 @@ def _current(db) -> dict | None:
     items = [_state(db, x, start) for x in s["items"]]
     todo = [x for x in items if x["state"] in ("todo", "active")]
     return {"started_at": s["started_at"], "minutes": s.get("minutes", DEFAULT_MINUTES), "finished": bool(s.get("finished_at")),
-            "items": items, "done": len([x for x in items if x["state"] in ("done", "failed")]), "todo": len(todo),
+            "items": items, "done": len([x for x in items if x["state"] in ("done", "failed", "vacuous")]), "todo": len(todo),
             "left_ms": sum(max(x["median_ms"] - x["total_ms"], 0) for x in todo if x.get("median_ms")),
             "left_unknown": sum(not x.get("median_ms") for x in todo)}
 
@@ -214,7 +239,7 @@ def _overview(db, minutes: int | None = None, with_plan: bool = True) -> dict:
         sent = db.query(Attempt).filter(Attempt.status == "submitted")
         taken = {(x["id"], x["mode"]) for x in out["current"]["items"]} if out["current"] else set()
         free = [[r for r in part if (r["id"], r["mode"]) not in taken] for part in (rows, new)]
-        out.update(plan=public_plan(plan(rows, minutes, new)), more=short(one_more(*free, datetime.now())), tasks=db.query(Task).count(), ever=sent.count() > 0,
+        out.update(plan=public_plan(plan(rows, minutes, new)), more=short(one_more(*free, datetime.now(), _undone(out["current"], rows))), tasks=db.query(Task).count(), ever=sent.count() > 0,
                    done_today=sent.filter(Attempt.finished_at >= midnight).count())
     return out
 
@@ -246,8 +271,10 @@ def start_session(body: SessionIn | None = None, db=Depends(get_db)):
     now = datetime.now()
     s, cur = _saved(db), _current(db)
     if body.more and s:
-        rows, new = candidates(db, {(x["id"], x["mode"]) for x in s["items"]})
-        picked = one_more(rows, new, now)
+        taken = {(x["id"], x["mode"]) for x in s["items"]}
+        rows, new = candidates(db)
+        free = [[r for r in part if (r["id"], r["mode"]) not in taken] for part in (rows, new)]
+        picked = one_more(*free, now, _undone(cur, rows))
         s["finished_at"] = None
     elif cur and not cur["finished"] and cur["todo"]:
         return _overview(db)

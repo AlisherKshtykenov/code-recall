@@ -756,7 +756,7 @@ button.row-link:hover:not(:disabled) { background: none; }
 .s-list li { display: flex; align-items: flex-start; gap: 14px; padding: 14px 20px; border-bottom: 1px solid var(--line); }
 .s-n { width: 24px; height: 24px; border-radius: 50%; flex: none; display: inline-flex; align-items: center; justify-content: center; background: var(--panel-3); color: var(--text-2); font-size: 12px; font-weight: 600; }
 .s-n svg { width: 12px; height: 12px; }
-.s-n.done { color: var(--ok-text); background: var(--ok-bg); } .s-n.failed { color: var(--due-text); background: var(--due-bg); } .s-n.gone { opacity: .5; }
+.s-n.done { color: var(--ok-text); background: var(--ok-bg); } .s-n:is(.failed, .vacuous) { color: var(--due-text); background: var(--due-bg); } .s-n.gone { opacity: .5; }
 .s-name { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-height: 24px; }
 .s-name .mono { font-size: 15px; overflow-wrap: anywhere; }
 .s-min { white-space: nowrap; line-height: 24px; color: var(--text-2); }
@@ -771,7 +771,7 @@ button.row-link:hover:not(:disabled) { background: none; }
 .report-page > .sbar { border: 1px solid var(--line); border-radius: var(--r-2); margin-bottom: 20px; }
 .pips { display: inline-flex; gap: 4px; }
 .pips i { width: 18px; height: 5px; border-radius: 3px; background: var(--line-2); }
-.pips i.done { background: var(--ok); } .pips i.failed { background: var(--due); } .pips i.cur { box-shadow: 0 0 0 1.5px var(--accent-text); }
+.pips i.done { background: var(--ok); } .pips i:is(.failed, .vacuous) { background: var(--due); } .pips i.cur { box-shadow: 0 0 0 1.5px var(--accent-text); }
 .session-page { max-width: 760px; margin: 0 auto; }
 .trow2.tall { flex-wrap: wrap; gap: 6px 12px; }  /* метки под текстом: колонка узкая, а имя должно быть видно целиком */
 .trow2.tall > .tr-main { flex: 1 1 calc(100% - 60px); } .trow2.tall > .tr-tags { order: 3; flex: 1 1 100%; }
@@ -845,6 +845,7 @@ table.map tr.picked td { background: color-mix(in srgb, var(--accent) 14%, var(-
 .rv-text svg { width: 18px; height: 18px; flex: none; margin-top: 4px; }
 .rv { padding: 20px 24px; border-left-width: 3px; }
 .rv.bad { border-left-color: var(--fail); } .rv.bad .rv-text svg { color: var(--fail-text); }
+.rv.weak { border-left-color: var(--due); } .rv.weak .rv-text svg { color: var(--due-text); }
 .rv.ok { border-left-color: var(--ok); color: var(--text); } .rv.ok .rv-text svg { color: var(--ok-text); }
 .rv-groups { list-style: none; margin: 12px 0 0; padding: 0; }
 .rv-groups li { padding: 8px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }

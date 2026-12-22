@@ -256,3 +256,30 @@ def test_orphans_of_an_older_version_are_dropped(api, db):
     drop_orphans()
     assert not db.query(Transfer).filter_by(task_id=10**6).count() and not db.query(Drill).filter_by(task_id=10**6).count()
     api("GET", "/journal")
+
+
+def test_hollow_submit_never_claims_whole_task_was_solved(api, db):
+    db.query(Transfer).delete()
+    db.commit()
+    tests = "from solution import total\n\ndef test_exists():\n    assert callable(total)\n"
+    tid = api.upload("x_hollow", files(tests=tests, **CHUNKS))
+    try:
+        aid = api.attempt(tid)
+        api.write(aid, "def total(xs):\n    pass\n")
+        a = api.submit(aid)
+        assert a["grade"] is None and a["summary"]["kind"] == "vacuous"
+        assert not api("GET", f"/tasks/{tid}/transfers")["solved_before"]
+        assert (api("GET", "/transfers/suggestion")["suggestion"] or {}).get("task_id") != tid
+        assert db.query(Schedule).filter_by(task_id=tid).count() == 0
+        assert a["outcome"] == "vacuous"
+        line = next(r for r in api("GET", f"/journal?task_id={tid}") if r["id"] == aid and r["type"] == "attempt")
+        assert line["status"] == "vacuous" and "пустая функция" in line["reason"]
+        assert api("GET", f"/tasks/{tid}/transfers")["available"]  # ручной запуск разрешён
+        api.upload("x_hollow", files(**CHUNKS))
+        aid = api.attempt(tid)
+        api.write(aid, "def total(xs):\n    return sum(xs)\n")
+        assert api.submit(aid)["summary"]["kind"] == "solved"
+        assert api("GET", f"/tasks/{tid}/transfers")["solved_before"]
+        assert api("GET", "/transfers/suggestion")["suggestion"]["task_id"] == tid
+    finally:
+        api("DELETE", f"/tasks/{tid}")

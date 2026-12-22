@@ -1,5 +1,6 @@
 """Занятие: отбор под время и жизненный цикл одного занятия."""
 import json
+import random
 from datetime import datetime, timedelta
 
 import pytest
@@ -211,3 +212,87 @@ def test_one_more_is_the_shortest_ready():
     assert ids(session.one_more(rows, [], now)) == [3]  # короче всех 2, но сначала её кирпичик 3
     assert ids(session.one_more([], [row(9, level="wall"), row(8, level="brick")], now)) == [8]
     assert session.one_more([], [], now) == []
+
+
+def test_short_session_defers_dependents_including_indirect_ones():
+    rows = [row(3, 1, needs={2}), row(2, 4, needs={1}), row(1, 15), row(4, 6)]
+    p = plan(rows, minutes=10)
+    assert ids(p["items"]) == [4]
+    assert ids(p["long"]) == [1] and ids(p["rest"]) == [2, 3]
+    assert not p["over"]
+    assert ids(plan(rows, minutes=20)["items"]) == [1, 2, 3]
+    assert ids(plan(rows, minutes=0)["items"]) == [1, 2, 3, 4]
+
+
+def test_overrun_offers_ready_prerequisite_instead_of_short_dependent():
+    p = plan([row(2, 4, needs={1}), row(1, 15)], minutes=10)
+    assert ids(p["items"]) == [1] and p["over"]
+    assert ids(p["rest"]) == [2]
+
+
+def test_skipped_prerequisite_after_partial_fill():
+    rows = [row(1, 7), row(2, 5), row(3, 1, needs={2}), row(4, 3)]
+    assert ids(plan(rows, minutes=10)["items"]) == [1, 4]
+    assert ids(plan([row(3, 1, needs={2})])["items"]) == [3]  # кирпичик пока не пора повторять
+
+
+def test_library_precedes_scratch_even_for_one_more():
+    rows = [row(1, 2), {**row(1, 15), "mode": "library"}]
+    assert [r["mode"] for r in plan(rows, minutes=10)["items"]] == ["library"]
+    assert [r["mode"] for r in session.one_more(rows, [], NOW)] == ["library"]
+
+
+def test_one_more_waits_for_bricks_left_undone_in_the_session():
+    rows = [row(2, 4, needs={1}), row(3, 9)]
+    assert ids(session.one_more(rows, [], NOW, undone=[row(1, 15)])) == [3]
+    assert ids(session.one_more(rows, [], NOW)) == [2]  # кирпичик сделан или ему не срок
+    assert session.one_more(rows[:1], [], NOW, undone=[row(1, 15)]) == []
+    assert session.one_more([row(1, 2)], [], NOW, undone=[{**row(1, 9), "mode": "library"}]) == []
+
+
+def test_one_more_survives_a_cycle():
+    assert ids(session.one_more([row(1, needs={2}), row(2, needs={1})], [], NOW)) == [2]
+
+
+def test_undone_holds_only_due_and_unfinished():
+    cur = {"items": [{"id": i, "mode": "scratch", "state": s} for i, s in enumerate(["todo", "active", "checking", "done", "failed", "vacuous", "todo"])]}
+    assert ids(session._undone(cur, [row(i) for i in range(6)])) == [0, 1, 2]
+    assert session._undone(None, [row(1)]) == []
+
+
+def test_plan_never_lets_a_dependent_pass_a_skipped_brick():
+    rng = random.Random(1)
+    for _ in range(2000):
+        n, minutes = rng.randint(1, 9), rng.choice([10, 20, 40, 0])
+        rows = [{**row(i, rng.choice([None, 1, 3, 6, 12, 30]), rng.randint(1, 60), needs={j for j in range(i) if rng.random() < .25}),
+                 "mode": rng.choice(["scratch", "library"])} for i in range(n)]
+        rows += [{**r, "mode": "library", "median_ms": 60_000 * rng.randint(1, 15)} for r in rows if r["mode"] == "scratch" and rng.random() < .3]
+        rng.shuffle(rows)
+        p, seen = plan(rows, minutes), set()
+        assert p["items"] and len(p["items"]) + len(p["long"]) + len(p["rest"]) == len(rows)
+        for r in p["items"]:
+            before = [b for b in rows if b["id"] in r["needs"] or (b["id"] == r["id"] and b["mode"] == "library" != r["mode"])]
+            assert all((b["id"], b["mode"]) in seen for b in before)
+            seen.add((r["id"], r["mode"]))
+        if minutes and not p["over"]:
+            assert sum(r["median_ms"] or 0 for r in p["items"]) <= minutes * 60_000
+        if not minutes:
+            assert len(p["items"]) == len(rows)
+
+
+def test_session_marks_hollow_attempt_as_unverified(api, db):
+    from conftest import files
+
+    tests = "from solution import total\n\ndef test_callable():\n    assert callable(total)\n"
+    tid = api.upload("t_session_hollow", files(tests=tests))
+    try:
+        begin(db, tid)
+        aid = api.attempt(tid)
+        api.write(aid, "def total(xs):\n    pass\n")
+        api.submit(aid)
+        cur = api("GET", "/session?plan=false")["current"]
+        assert cur["items"][0]["state"] == "vacuous"
+        assert cur["items"][0]["grade"] is None
+        assert cur["done"] == 1 and cur["todo"] == 0
+    finally:
+        api("DELETE", f"/tasks/{tid}")

@@ -228,7 +228,7 @@ def solved_from_scratch(t: Task) -> datetime | None:
     for a in sorted((a for a in t.attempts if a.status == "submitted" and (a.mode or "scratch") == "scratch" and a.finished_at),
                     key=lambda a: a.finished_at, reverse=True):
         r = taskfs.json_dict(a.report).get("result") or {}
-        if r.get("total") and r.get("passed") == r.get("total"):
+        if r.get("total") and r.get("passed") == r.get("total") and not r.get("hollow"):
             return a.finished_at
     return None
 
