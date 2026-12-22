@@ -917,3 +917,25 @@ input[type=range] { accent-color: var(--accent); height: auto; padding: 0; borde
 .crun { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); }
 .crun:first-of-type { border-top: none; }
 .crun .small { overflow-wrap: anywhere; }
+
+/* ---------- по кускам ---------- */
+.x-cond { font-size: 13.5px; }
+.x-verdict { margin-bottom: 16px; padding: 12px 14px; border: 1px solid var(--line-2); border-left: 3px solid var(--due); border-radius: var(--r-1); background: var(--panel-2); overflow-wrap: anywhere; }
+.x-verdict.ok { border-left-color: var(--ok); }
+.x-verdict.wait { border-left-color: var(--line-2); }
+.x-verdict p { margin: 6px 0 0; }
+.x-verdict pre { margin: 8px 0 0; padding: 6px 10px; border-radius: 4px; background: var(--editor); overflow-x: auto; font-size: 12px; }
+.x-pair { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 12px; margin: 10px 0 0; }
+.x-pair dt { color: var(--text-2); } .x-pair dd { margin: 0; font-family: "JetBrains Mono", ui-monospace, Menlo, monospace; font-size: 12.5px; }
+.x-parts { width: 100%; margin-top: 10px; border-collapse: collapse; font-size: 12px; }
+.x-parts th { text-align: left; text-transform: none; letter-spacing: 0; font-weight: 500; color: var(--text-2); }
+.x-parts th, .x-parts td { padding: 4px 10px 4px 0; border: none; border-top: 1px solid var(--line); vertical-align: top; }
+.x-points { list-style: none; margin: 0 0 14px; padding: 0; }
+.x-points li { position: relative; display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 10px; padding: 7px 0; }
+.x-points .dn.ok { background: var(--ok-bg); color: var(--ok-text); } .x-points .dn.bad { background: var(--due-bg); color: var(--due-text); }
+.x-points .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.x-codes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.x-codes .d-code { max-height: 560px; overflow: auto; font-size: 12.5px; line-height: 1.6; }
+.x-report .x-parts { width: auto; min-width: 280px; }
+.x-report p { max-width: 78ch; line-height: 1.6; }
+@media (max-width: 900px) { .x-codes { grid-template-columns: minmax(0, 1fr); gap: 0; } }
