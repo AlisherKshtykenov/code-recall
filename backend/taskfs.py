@@ -51,7 +51,7 @@ def is_version_file(rel: str) -> bool:
     parts = Path(rel).parts
     if not parts or any(p.startswith(".") or p == "__pycache__" for p in parts):
         return False
-    if rel in ("description.md", "task.json"):
+    if rel in ("description.md", "task.json", "bugs.json"):  # bugs.json — дефекты для «Расследования»
         return True
     if parts[0] in ("reference", "starter"):
         return rel.endswith(".py")
@@ -91,7 +91,7 @@ def materialize(name: str, files: dict):
             rel = p.relative_to(base).as_posix()
             if p.is_file() and is_version_file(rel) and rel not in files:
                 p.unlink()
-    for f in ("description.md", "task.json"):
+    for f in ("description.md", "task.json", "bugs.json"):
         if f not in files and (base / f).exists():
             (base / f).unlink()
     for rel, text in files.items():
@@ -264,11 +264,16 @@ def write_code(root: Path, code: dict):
             p.write_text(text, encoding="utf-8")
 
 
-def attempt_dir(name: str, attempt_id: int) -> Path:
-    p = task_dir(name) / ".attempts" / str(attempt_id)
+def work_dir(name: str, kind: str, id_: int) -> Path:
+    """Рабочая папка внутри задачи: .attempts/<id>, .drills/<id> — свой results/ и ссылка на data/ задачи."""
+    p = task_dir(name) / kind / str(id_)
     (p / "results").mkdir(parents=True, exist_ok=True)
     _link(p / "data", task_dir(name) / "data")
     return p
+
+
+def attempt_dir(name: str, attempt_id: int) -> Path:
+    return work_dir(name, ".attempts", attempt_id)
 
 
 def dev_dir(name: str, files: dict | None = None, mode: str | None = None) -> Path:

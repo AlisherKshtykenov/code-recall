@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from . import bricks, files_api, review, runner, taskfs
-from .db import SessionLocal, Task, TaskVersion, Topic
+from .db import SessionLocal, Task, TaskVersion, Topic, forget_task
 
 router = APIRouter(prefix="/api")
 
@@ -420,6 +420,7 @@ def delete_task(tid: int, db=Depends(get_db)):
     name = t.name
     runner.stop_task_workers(t.id)
     db.delete(t)
+    forget_task(db, tid)
     db.commit()
     # rmtree не раскрывает символические ссылки: привязанная data/ (ваши датасеты) не пострадает
     shutil.rmtree(taskfs.ROOT / name, ignore_errors=True)

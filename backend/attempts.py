@@ -58,11 +58,21 @@ def public(a: Attempt, db) -> dict:
             "started_at": a.started_at.isoformat(timespec="seconds"), "total_ms": a.total_ms,
             "files": sorted(json.loads(a.files)), "roles": roles, "main_file": main,
             "checks": a.checks, "ref_opened": bool(a.ref_opened), "timeout": t.timeout, "python": py,
+            "readme_opened": taskfs.json_list(a.readme_opened), "repeat": is_repeat(a),
             "score": a.score, "grade": a.grade, "grade_auto": a.grade_auto, "grade_manual": bool(a.grade_manual),
             "grade_name": review.GRADES.get(a.grade), "grades": review.GRADES, "report": rep,
             "due_at": (lambda r: r.due_at.date().isoformat() if r and r.due_at else None)(review.schedules(db, t).get(mode)),
             "data_link": taskfs.data_link(t.name), "worker": runner.state(f"a{a.id}"),
             "assembly": json.loads(a.assembly or "{}"), "bricks": attempt_bricks(db, a, files)}
+
+
+README_SECTIONS = ("apply", "how")  # «Как применять», «Как работает»
+
+
+def is_repeat(a: Attempt) -> bool:
+    """Эту задачу в этом режиме уже сдавали: разделы README с ответом на повторе свёрнуты."""
+    return any(x.status == "submitted" and x.id != a.id and (x.mode or "scratch") == (a.mode or "scratch")
+               and x.started_at < a.started_at for x in a.task.attempts)
 
 
 def attempt_bricks(db, a: Attempt, files: dict) -> list[dict]:
@@ -250,9 +260,7 @@ def reset_file(aid: int, body: ResetIn, db=Depends(get_db)):
     v = db.get(TaskVersion, a.version_id)
     mode = a.mode or "scratch"
     asm = json.loads(a.assembly or "{}")
-    start = taskfs.attempt_start_files(json.loads(v.files), json.loads(v.roles or "{}"), mode)
-    for n in bricks.tree(db, a.task, asm, json.loads(v.files), mode):
-        start.setdefault(n["module"], bricks.brick_starter(db, n, bricks.node_mode(asm, n)))
+    start = start_files(db, a)
     if body.path not in start:
         raise HTTPException(400, "этого файла нет в задаче")
     files = json.loads(a.files)
@@ -336,17 +344,42 @@ def poll(job: str, have: int = 0, rev: int = 0):
 
 # ---------- проверка и сдача ----------
 
-def _check_job(aid: int, final: bool) -> str:
+RUNNING: set[int] = set()  # попытки, у которых сейчас идёт прогон
+RUN_LOCK = threading.Lock()
+
+
+def claim_run(aid: int):
+    """Две проверки одной попытки разом перепутали бы код и результат."""
+    with RUN_LOCK:
+        if aid in RUNNING:
+            raise HTTPException(409, "проверка уже идёт")
+        RUNNING.add(aid)
+
+
+def _check_job(db, a: Attempt, final: bool) -> str:
+    aid, code = a.id, json.loads(a.files)
+    try:
+        run_id = checking.open_run(db, a, "submit" if final else "check").id
+    except Exception:
+        RUNNING.discard(aid)
+        raise
     job = runner.new_job("submit" if final else "check")
     job.owner = f"a{aid}"
     job.state = "running"
 
     def go():
         try:
-            res = checking.run_check(aid, job)
+            run()
+        finally:
+            RUNNING.discard(aid)
+
+    def run():
+        try:
+            res = checking.run_check(aid, job, code)
         except Exception as e:
             job.note(f"проверка упала: {e}\n")
             res = {"fatal": f"проверка упала: {e}", "tests": [], "passed": 0, "total": 0, "broken": 0}
+        checking.close_run(run_id, res, job.stopped)
         with SessionLocal() as db:  # последний результат тестов — виден и у брошенной попытки
             a = db.get(Attempt, aid)
             a.last_check = json.dumps(res, ensure_ascii=False)
@@ -361,31 +394,57 @@ def _check_job(aid: int, final: bool) -> str:
                     a.status = "submitted"
                     a.report = json.dumps({"result": res, "fatal": str(e)}, ensure_ascii=False)
                     db.commit()
+        RUNNING.discard(aid)  # до ответа странице: следующая проверка может прийти сразу
         job.finish({"status": "ok", "check": res})
 
     threading.Thread(target=go, daemon=True).start()
     return job.id
 
 
+@router.get("/attempts/{aid}/checks")
+def checks(aid: int, db=Depends(get_db)):
+    """История проверок: по шагам, с упавшими тестами и изменениями кода."""
+    return checking.check_story(load(db, aid))
+
+
+class ReadmeIn(BaseModel):
+    section: str
+
+
+@router.post("/attempts/{aid}/readme")
+def open_readme(aid: int, body: ReadmeIn, db=Depends(get_db)):
+    """На повторе открыт раздел README. Только факт для отчёта: на оценку не влияет."""
+    a = active(db, aid)
+    if body.section not in README_SECTIONS:
+        raise HTTPException(400, "нет такого раздела")
+    seen = taskfs.json_list(a.readme_opened)
+    if body.section not in seen:
+        a.readme_opened = json.dumps([*seen, body.section])
+        db.commit()
+    return {"readme_opened": taskfs.json_list(a.readme_opened)}
+
+
 @router.post("/attempts/{aid}/check")
 def check(aid: int, db=Depends(get_db)):
     """«Проверить»: тесты без оценки, сколько угодно раз (влияет на оценку только числом нажатий)."""
     a = active(db, aid)
+    claim_run(aid)
     a.checks += 1
     db.commit()
-    return {"job": _check_job(aid, final=False), "checks": a.checks}
+    return {"job": _check_job(db, a, final=False), "checks": a.checks}
 
 
 @router.post("/attempts/{aid}/submit")
 def submit(aid: int, body: TimeIn, db=Depends(get_db)):
     """«Сдать»: финальный прогон, оценка, время, сдвиг расписания."""
     a = active(db, aid)
+    claim_run(aid)
     a.total_ms = max(a.total_ms, body.total_ms)
     a.status = "checking"
     a.finished_at = datetime.now()
     db.commit()
     runner.stop(f"a{aid}")
-    return {"job": _check_job(aid, final=True)}
+    return {"job": _check_job(db, a, final=True)}
 
 
 class AbandonIn(BaseModel):
@@ -405,11 +464,32 @@ def abandon(aid: int, body: AbandonIn | None = None, db=Depends(get_db)):
     return {"ok": True, "status": a.status}
 
 
+def start_files(db, a: Attempt) -> dict:
+    """Какими файлы попытки были на старте: заготовки, «данные» файлы и кирпичики «пишу сам»."""
+    v = db.get(TaskVersion, a.version_id)
+    files, mode, asm = json.loads(v.files), a.mode or "scratch", json.loads(a.assembly or "{}")
+    start = taskfs.attempt_start_files(files, json.loads(v.roles or "{}"), mode)
+    for n in bricks.tree(db, a.task, asm, files, mode):
+        if bricks.is_self(asm, n):
+            start.setdefault(n["module"], bricks.brick_starter(db, n, bricks.node_mode(asm, n)))
+    return start
+
+
+def untouched(db, a: Attempt) -> bool:
+    """Задачу открыли и закрыли: код не менялся, проверок не было, эталон не открывали. О памяти это ничего не говорит."""
+    if a.checks or a.ref_opened:
+        return False
+    try:
+        return json.loads(a.files) == start_files(db, a)
+    except bricks.DepError:
+        return False
+
+
 def abandon_attempt(db, a: Attempt, total_ms: int = 0):
     a.total_ms = max(a.total_ms, total_ms or 0)
     a.status = "abandoned"
     a.finished_at = datetime.now()
-    a.grade = a.grade_auto = 1
+    a.grade = a.grade_auto = None if untouched(db, a) else 1  # нетронутая попытка остаётся в журнале, но повтор не сдвигает
     review.replay(db, a.task)
     db.commit()
 

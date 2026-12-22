@@ -1,0 +1,18 @@
+{
+  "bugs": [
+    {
+      "id": "arithmetic",
+      "mode": "scratch",
+      "symptom": "Когда модель называет браком почти всё, F1 подозрительно высокий.",
+      "principle": "F1 — гармоническое среднее precision и recall, оно тянется к худшему из двух.",
+      "inputs": "Нужен случай, где precision и recall сильно различаются. Когда они равны, любое среднее одинаково.",
+      "why": "При recall = 1 и precision = 0.1 обычное среднее даёт 0.55, а F1 — 0.18. Весь смысл F1 в том, что одну метрику нельзя купить ценой другой.",
+      "edits": [
+        {
+          "find": "2 * tp / np.where(empty, 1, denom)",
+          "replace": "(tp / np.where(true_sum == 0, 1, true_sum) + tp / np.where(pred_sum == 0, 1, pred_sum)) / 2"
+        }
+      ]
+    }
+  ]
+}

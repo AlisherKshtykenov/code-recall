@@ -6,11 +6,12 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException, Response, UploadFile
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import attempts, backup, builder, checking, library, llm, mapview, migrations, review, reviews, runner, semantic, stats, tasks
-from .db import Attempt, ReviewSession, SessionLocal, Task, get_setting, init_db, set_setting
+from . import attempts, backup, builder, checking, drills, library, llm, mapview, migrations, review, reviews, runner, semantic, stats, tasks
+from .db import Attempt, Drill, ReviewSession, SessionLocal, Task, get_setting, init_db, set_setting
 
 ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(ROOT / ".env")
@@ -42,6 +43,23 @@ async def no_stale_html(request, call_next):
     if request.url.path in ("/", "/index.html"):
         resp.headers["Cache-Control"] = "no-cache"
     return resp
+
+
+LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]", *filter(None, os.getenv("CODE_RECALL_HOSTS", "").split(","))}
+
+
+@app.middleware("http")
+async def only_own_page(request, call_next):
+    """Сервер выполняет код, поэтому слушается только своей страницы. Чужой Host — подмена DNS, чужой Origin —
+    запрос с другого сайта. Скрипты без Origin (curl, content/tools/upload.py) работают как раньше."""
+    host = request.headers.get("host", "")
+    name = host if host.endswith("]") else host.rsplit(":", 1)[0]
+    origin = request.headers.get("origin")
+    if name not in LOCAL_HOSTS or (origin is not None and origin.split("://", 1)[-1] != host):
+        return JSONResponse({"detail": "запрос не со страницы CODE RECALL"}, status_code=403)
+    return await call_next(request)
+
+
 STALE_HOURS = 2
 
 
@@ -79,7 +97,7 @@ def today(db=Depends(get_db)):
 
 @app.get("/api/journal")
 def journal(filter: str = "", task_id: int | None = None, db=Depends(get_db)):
-    """Журнал: попытки и «работа над ошибками». filter: abandoned | errors | reviews."""
+    """Журнал: попытки, «работа над ошибками» и расследования. filter: abandoned | errors | reviews | drills."""
     rows = []
     q = db.query(Attempt)
     if task_id:
@@ -91,12 +109,19 @@ def journal(filter: str = "", task_id: int | None = None, db=Depends(get_db)):
         sq = sq.filter_by(task_id=task_id)
     for r in sq.all():
         rows.append(reviews.journal_row(r, db.get(Task, r.task_id)))
+    dq = db.query(Drill)
+    if task_id:
+        dq = dq.filter_by(task_id=task_id)
+    for d in dq.all():
+        rows.append(drills.journal_row(d))
     if filter == "abandoned":
         rows = [x for x in rows if x["status"] == "abandoned"]
     elif filter == "errors":
         rows = [x for x in rows if x["status"] in ("abandoned", "partial", "failed")]
     elif filter == "reviews":
         rows = [x for x in rows if x["type"] == "review"]
+    elif filter == "drills":
+        rows = [x for x in rows if x["type"] == "drill"]
     return sorted(rows, key=lambda x: x["date"], reverse=True)
 
 
@@ -195,6 +220,8 @@ app.include_router(attempts.router)
 app.include_router(attempts.file_router)
 app.include_router(reviews.router)
 app.include_router(reviews.file_router)
+app.include_router(drills.router)
+app.include_router(drills.file_router)
 (ROOT / "docs").mkdir(exist_ok=True)
 app.mount("/guide", StaticFiles(directory=ROOT / "docs"), name="guide")  # инструкция пользователя (кнопка «?»)
 app.mount("/", StaticFiles(directory=ROOT / "frontend", html=True), name="frontend")
