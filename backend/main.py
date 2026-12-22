@@ -52,10 +52,10 @@ LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]", *filter(None, os.getenv("CODE_
 async def only_own_page(request, call_next):
     """Сервер выполняет код, поэтому слушается только своей страницы. Чужой Host — подмена DNS, чужой Origin —
     запрос с другого сайта. Скрипты без Origin (curl, content/tools/upload.py) работают как раньше."""
-    host = request.headers.get("host", "")
+    host = request.headers.get("host", "").lower()
     name = host if host.endswith("]") else host.rsplit(":", 1)[0]
     origin = request.headers.get("origin")
-    if name not in LOCAL_HOSTS or (origin is not None and origin.split("://", 1)[-1] != host):
+    if name not in LOCAL_HOSTS or (origin is not None and origin.split("://", 1)[-1].lower() != host):
         return JSONResponse({"detail": "запрос не со страницы CODE RECALL"}, status_code=403)
     return await call_next(request)
 

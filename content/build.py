@@ -6,8 +6,10 @@ python content/build.py run recall f1     — прогнать тесты на �
                                             зависимости -> bricks/<имя>.py, слот -> slots/<слот>.py, контрактные тесты
 python content/build.py run all
 python content/build.py bugs [имя …]      — проверить каталог дефектов (bugs.json): верный код без комментариев
-                                            проходит тесты, каждый дефект ложится на эталон и пойман тестами задачи"""
+                                            проходит тесты, каждый дефект ложится на эталон и пойман
+                                            тестами задачи, а пример улики (clue) его доказывает"""
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -138,6 +140,13 @@ def run(name: str, mode: str | None = None) -> bool:
 
 def pytest_on(task: Path, mode: str, code: dict | None = None):
     """Тесты задачи в отдельной папке; code — чем заменить файлы эталона."""
+    out = workdir(task, mode, code)
+    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests"], cwd=out, capture_output=True, text=True)
+    shutil.rmtree(out, ignore_errors=True)
+    return r
+
+
+def workdir(task: Path, mode: str, code: dict | None = None) -> Path:
     name = task.name
     out = Path(tempfile.mkdtemp(prefix=f"content-{name}-"))
     assemble(task, out, mode)
@@ -153,9 +162,27 @@ def pytest_on(task: Path, mode: str, code: dict | None = None):
         slot_shim(out, impl, main_of(task)[:-3])
         for t in (SLOTS / f"slot_{impl}" / "tests").glob("test_*.py"):
             shutil.copy(t, out / "tests" / f"test_contract_{impl}_{t.name[5:]}")
-    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests"], cwd=out, capture_output=True, text=True)
-    shutil.rmtree(out, ignore_errors=True)
-    return r
+    return out
+
+
+def clue_verdict(task: Path, mode: str, planted: tuple, clue: str) -> dict:
+    """Пример улики из каталога проходит тот же суд, что и улика человека."""
+    os.environ["CODE_RECALL_DATA"] = tempfile.mkdtemp(prefix="content-data-")  # backend.db не должен тронуть data/
+    from backend import drills, runner
+    main = main_of(task)
+    bad = drills.clue_problem(clue, bugs.public_names(planted[0][main]), meta(task).get("forbidden_modules") or [])
+    if bad:
+        return {"ok": False, "text": bad}
+    res = []
+    for code in planted:
+        out = workdir(task, mode, code)
+        shutil.rmtree(out / "tests")
+        (out / "tests").mkdir()
+        (out / "tests" / "test_clue.py").write_text(clue, encoding="utf-8")
+        (out / "tests" / "conftest.py").write_text(drills.SEEDS, encoding="utf-8")
+        res.append(runner.run_pytest(sys.executable, out, 120))
+        shutil.rmtree(out, ignore_errors=True)
+    return drills.judge(*res)
 
 
 def check_bugs(name: str) -> bool:
@@ -172,8 +199,9 @@ def check_bugs(name: str) -> bool:
         good, bad = (pytest_on(task, mode, c) for c in planted)
         caught = [line for line in bad.stdout.splitlines() if line.startswith("FAILED") and "__" not in line.split("::")[0]]
         fine = good.returncode == 0 and bool(caught)
-        ok &= fine
-        print(f"{name:24} {bug['id']:16} {'пойман, упало ' + str(len(caught)) if fine else 'НЕ ПОЙМАН' if good.returncode == 0 else 'ВЕРНЫЙ КОД НЕ ПРОШЁЛ'}", flush=True)
+        v = clue_verdict(task, mode, planted, bug["clue"]) if bug.get("clue") else {"ok": False, "text": "нет примера улики"}
+        ok &= fine and v["ok"]
+        print(f"{name:24} {bug['id']:16} {'пойман, упало ' + str(len(caught)) if fine else 'НЕ ПОЙМАН' if good.returncode == 0 else 'ВЕРНЫЙ КОД НЕ ПРОШЁЛ'} · улика {'верна' if v['ok'] else 'НЕ ГОДИТСЯ: ' + v['text']}", flush=True)
     return ok
 
 

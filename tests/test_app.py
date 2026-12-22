@@ -15,7 +15,7 @@ from conftest import BUGS, REF, ROOT, files
 @pytest.mark.parametrize("headers, status", [
     ({}, 200), ({"origin": "http://127.0.0.1:8000"}, 200), ({"origin": "http://evil.example"}, 403), ({"origin": "null"}, 403),
     ({"host": "evil.example"}, 403), ({"host": "evil.example:8000", "origin": "http://evil.example:8000"}, 403),
-    ({"host": "localhost:8000", "origin": "http://localhost:8000"}, 200), ({"host": "[::1]:8000"}, 200),
+    ({"host": "localhost:8000", "origin": "http://localhost:8000"}, 200), ({"host": "[::1]:8000"}, 200), ({"host": "LOCALHOST:8000"}, 200),
     ({"origin": "http://127.0.0.1:9000"}, 403)])
 def test_only_own_page(api, headers, status):
     assert api.http.post("/api/compare", json={"mine": "a", "ref": "a"}, headers=headers).status_code == status
@@ -100,3 +100,8 @@ def test_old_database_opens_without_loss(tmp_path):
             want = [r for r in before[t] if r.get("task_id") != 777]  # чужая строка расписания удалённой задачи уходит
             assert [{k: r[k] for k in w} for r, w in zip(now, want)] == want and len(now) == len(want), t
         assert rows(base, "check_runs") == [] and rows(base, "drills") == []
+
+
+def test_recheck_always_answers(api, task):
+    r = api.job(api("POST", f"/tasks/{task}/recheck")["job"])
+    assert r["status"] == "ok" and r["bad"] == []

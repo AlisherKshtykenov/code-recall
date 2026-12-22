@@ -113,9 +113,10 @@ async function viewDrill(id) {
   const ide = current;
   const tick = setInterval(() => { const t = $("#timer"); if (t) t.innerHTML = ICON.clock + fmtMs(totalMs()); }, 1000);
   const auto = setInterval(saveTime, 15000);
-  window.addEventListener("pagehide", saveTime);
+  const onHide = () => { ide.flush(); saveTime(); };
+  window.addEventListener("pagehide", onHide);
   const dispose = ide.dispose;
-  ide.dispose = () => { clearInterval(tick); clearInterval(auto); window.removeEventListener("pagehide", saveTime); saveTime(); dispose(); };
+  ide.dispose = () => { clearInterval(tick); clearInterval(auto); window.removeEventListener("pagehide", onHide); saveTime(); dispose(); };
 }
 
 // ---------------- разбор ----------------
@@ -138,11 +139,11 @@ async function drillReport(d) {
       <div class="label mt">Принцип</div><p>${esc(b.principle)}</p>
       <div class="label mt">Почему это важно</div><p>${esc(b.why)}</p></div>
     <div class="card">${b.clue ? `<div class="label">Твоя улика</div><pre class="d-code"><code id="d-clue-code">${esc(b.clue)}</code></pre>`
-      : `<div class="label">На чём её можно было поймать</div><p>${esc(b.inputs)}</p>`}
+      : `<div class="label">На чём её можно было поймать</div><p>${esc(b.inputs)}</p>${b.sample ? `<div class="label mt">Например, такой уликой</div><pre class="d-code"><code id="d-clue-code">${esc(b.sample)}</code></pre>` : ""}`}
       <details><summary class="muted small">Тесты задачи, которые падали: ${b.failing.length}</summary><ul class="plain mono small">${b.failing.map(f => `<li>${esc(f.name)}</li>`).join("")}</ul></details></div>
     ${d.status === "fixed" && !b.same_fix ? `<div class="card rp-diff"><div class="rp-dh"><b>${esc(b.file)}</b><span class="muted small">твоя починка и исходный код отличаются по записи, но тесты проходят оба</span></div><div class="rp-dv" id="d-diff"></div></div>` : ""}
     <p class="faint small">На расписание повторений расследование не влияет: читать код и писать его по памяти — разные навыки.</p></div>`;
-  if (window.monaco && b.clue) monaco.editor.colorize(b.clue, "python", {}).then(h => { const c = $("#d-clue-code"); if (c) c.innerHTML = h; });
+  if (window.monaco && (b.clue || b.sample)) monaco.editor.colorize(b.clue || b.sample, "python", {}).then(h => { const c = $("#d-clue-code"); if (c) c.innerHTML = h; });
   $("#d-write").onclick = () => startAttempt(d.task_id, "scratch");
   const a = $("#d-again");
   if (a) a.onclick = () => startDrill(d.task_id);

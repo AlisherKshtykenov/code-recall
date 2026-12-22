@@ -7,6 +7,7 @@
       "principle": "Экспонента от большого положительного числа переполняется: формула верна на бумаге, но не в float.",
       "inputs": "Обычные значения вроде −3…3 ничего не покажут. Возьми очень большое по модулю число, причём проверь оба знака.",
       "why": "При x = −1000 e^(−x) = inf, а inf / inf = nan. Поэтому для отрицательных x берут e^x / (1 + e^x): экспонента всегда от неположительного числа.",
+      "clue": "import torch\n\nfrom solution import sigmoid\n\n\ndef test_clue():\n    out = sigmoid(torch.tensor([-1000.0, 1000.0]))\n    assert out.tolist() == [0.0, 1.0]\n",
       "edits": [
         {
           "find": "z = torch.exp(torch.where(x >= 0, -x, x))",

@@ -225,6 +225,7 @@ async function openIDE(root, cfg) {
   async function loadModel(path) {
     if (ide.models[path]) return ide.models[path];
     const { content } = await api(`${cfg.base}/file?path=${encodeURIComponent(path)}`);
+    if (!ide.alive) throw new Error("редактор закрыт");
     const m = monaco.editor.getModel(uri(path)) || monaco.editor.createModel(content, lang(path), uri(path));
     m.setValue(content);
     ide.models[path] = m;
@@ -233,6 +234,9 @@ async function openIDE(root, cfg) {
     return m;
   }
   const isDirty = p => ide.models[p] && ide.models[p].getAlternativeVersionId() !== ide.savedVersion[p];
+  // закрытие вкладки: обычный запрос браузер оборвёт, поэтому несохранённое уходит с keepalive
+  ide.flush = () => Object.keys(ide.models).filter(p => isDirty(p) && !cfg.readonly).forEach(p => fetch(`${cfg.base}/file`, { method: "PUT", keepalive: true,
+    headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: p, content: ide.models[p].getValue() }) }).catch(() => {}));
   const saveTimers = {};
   function scheduleSave(path) {
     if (cfg.readonly) return;

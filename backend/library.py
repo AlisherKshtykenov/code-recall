@@ -309,17 +309,23 @@ def recheck(tid: int, db=Depends(get_db)):
     job.state = "running"
 
     def go():
-        py = taskfs.resolve_python(t.python)
+        try:
+            job.finish(run())
+        except Exception as e:  # без ответа страница ждала бы вечно
+            job.finish({"status": "error", "bad": [], "fatal": f"перепроверка не выполнилась: {e}"})
+
+    def run():
         bad, res = [], {}
-        for m in taskfs.modes_of(json.loads(t.current.files)):
-            res = checking.reference_results(t, t.current, py, job, force=True, mode=m)
-            bad += [f"{r['name']} ({taskfs.MODE_NAME[m]})" for r in (res.get("tests") or {}).values() if r["status"] in ("fail", "error")]
-        with SessionLocal() as db2:
+        with SessionLocal() as db2:  # своя сессия: та, что у запроса, к этому времени закрыта
             tt = db2.get(Task, tid)
+            version, py = tt.current, taskfs.resolve_python(tt.python)
+            for m in taskfs.modes_of(json.loads(version.files)):
+                res = checking.reference_results(tt, version, py, job, force=True, mode=m)
+                bad += [f"{r['name']} ({taskfs.MODE_NAME[m]})" for r in (res.get("tests") or {}).values() if r["status"] in ("fail", "error")]
             if bricks.deps_of(json.loads(tt.current.files)):
                 tt.broken = f"упали на эталоне: {', '.join(bad[:5])}" if bad else ""
             db2.commit()
-        job.finish({"status": "ok", "bad": bad, "fatal": res.get("fatal")})
+        return {"status": "ok", "bad": bad, "fatal": res.get("fatal")}
     threading.Thread(target=go, daemon=True).start()
     return {"job": job.id}
 

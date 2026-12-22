@@ -34,7 +34,8 @@ The app uses the **FSRS** spaced-repetition scheduler to decide when you should 
 - 🗺 **Visual task builder**: a node-graph canvas (Drawflow) for assembling tasks into blocks and pipelines. It rejects dependency cycles.
 - 🔍 **Semantic diff**: compares your code with the reference by meaning (`ast.parse → ast.unparse`), so whitespace, comments and quote style don't count as differences.
 - 🔁 **"Fix your mistakes" loop**: 1) read the diff, 2) retype the code with the reference visible (paste is disabled), 3) write it from memory. Only step 3 affects the schedule.
-- 📊 **Journal and stats**: every attempt is saved, including abandoned ones, with a score breakdown and charts of time and score over attempts.
+- 🔎 **Investigations**: working code with one planted defect. Prove it with your own test, which must pass on the correct code and fail on the broken one, then fix it. 34 hand-written defects in 21 tasks.
+- 📊 **Journal and stats**: every attempt is saved, including abandoned ones, with a check-by-check history, a score breakdown and charts of time and score over attempts.
 - 📈 **No notebooks needed**: call `show(df)` or `show(fig)`, or use plain `plt.show()`, and tables and plots appear in the output panel.
 - 🤖 **Optional LLM review** (Ollama locally or Groq), off by default and never part of the score.
 
@@ -56,6 +57,7 @@ python run.py                     # opens http://127.0.0.1:8000
 | `NO_BROWSER=1` | don't open the browser on start |
 | `DEV=1` | auto-reload |
 | `CODE_RECALL_DATA` | use a different data folder (for example, a sandbox copy) |
+| `CODE_RECALL_HOSTS` | extra allowed host names, comma-separated (default: localhost only) |
 
 ## A task is a folder
 
@@ -66,6 +68,7 @@ quicksort/
   reference/library/      reference solution using a library function
   reference/scratch/      reference solution written from scratch
   starter/                optional starting code
+  bugs.json               optional defects for investigations
   tests/test_*.py         shared tests (both modes must pass)
   tests/library/          checks for Library mode (the right function is called, the right kwargs are passed)
   tests/scratch/          checks for scratch mode (forbidden names, gradients compared with torch)
@@ -89,5 +92,7 @@ The score maps to an FSRS grade (easy / good / hard / again), and the next revie
 
 **Backend:** FastAPI, SQLAlchemy 2, SQLite, pytest runner in isolated attempt folders, FSRS-4.5.
 **Frontend:** plain ES modules with no build step: Monaco, marked, KaTeX, Drawflow.
+
+App tests: `python -m pytest tests`. Why the product is shaped this way: [`docs/PRODUCT.md`](docs/PRODUCT.md), next steps: [`docs/ROADMAP.md`](docs/ROADMAP.md) (Russian).
 
 The full user guide is in Russian: [`docs/ИНСТРУКЦИЯ.md`](docs/ИНСТРУКЦИЯ.md).

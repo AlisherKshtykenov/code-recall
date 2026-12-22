@@ -7,6 +7,7 @@
       "principle": "Dilation разрежает окно: точки берутся через шаг, а не подряд.",
       "inputs": "Нужен dilation=2 и вход, где соседние пиксели различаются.",
       "why": "Размер окна посчитан верно, поэтому форма совпадает и ошибка молчит. Совпавшая форма ничего не говорит о значениях.",
+      "clue": "import torch\n\nfrom solution import conv2d\n\n\ndef test_clue():\n    x = torch.arange(9.0).reshape(1, 1, 3, 3)\n    out = conv2d(x, torch.ones(1, 1, 2, 2), dilation=2)\n    assert out.item() == 0 + 2 + 6 + 8  # четыре угла\n",
       "edits": [
         {
           "find": "windows[..., ::dh, ::dw]",
@@ -21,6 +22,7 @@
       "principle": "Общий отступ не всегда делится пополам: остаток надо отдать одной из сторон.",
       "inputs": "Ядра 3×3 и 5×5 ничего не покажут. Возьми чётное ядро и сравни форму выхода с формой входа.",
       "why": "Для чётного ядра общий отступ нечётный. Если взять половину с обеих сторон, теряется пиксель на каждом слое.",
+      "clue": "import torch\n\nfrom solution import conv2d\n\n\ndef test_clue():\n    out = conv2d(torch.ones(1, 1, 5, 5), torch.ones(1, 1, 2, 2), padding=\"same\")\n    assert out.shape == (1, 1, 5, 5)\n",
       "edits": [
         {
           "find": "bottom, right = total_h - top, total_w - left",

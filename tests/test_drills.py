@@ -65,6 +65,45 @@ def test_clue_verdicts(api, task, body, verdict):
     assert not api("GET", f"/drills/{did}")["clue_ok"]
 
 
+HEAD = "import pytest\nfrom solution import total\n\n\n"
+OK, CATCH, WRONG = ("def test_a():\n    assert total([]) == 0\n\n\n", "def test_b():\n    assert total([5, 1]) == 6\n\n\n",
+                    "def test_c():\n    assert total([5, 1]) == 9\n\n\n")
+
+
+@pytest.mark.parametrize("code, verdict", [
+    (OK + CATCH, "caught"),  # один тест на дефект не смотрит — второго достаточно
+    (WRONG + CATCH, "wrong"),
+    ("@pytest.mark.parametrize('n', [0, 5])\ndef test_p(n):\n    assert total([n, 1]) == n + 1\n", "caught"),
+    ("def test_r():\n    with pytest.raises(TypeError):\n        total([5, 1])\n", "wrong"),
+])
+def test_clue_with_several_tests(api, task, code, verdict):
+    v = clue(api, start(api, task), HEAD + code)
+    assert v["verdict"] == verdict, v
+
+
+@pytest.mark.parametrize("code", [
+    "def test_x():\n    pytest.fail(str(total([1000, 234])))\n    assert total([]) == 0\n",
+    "def test_x():\n    raise ValueError(total([1000, 234]))\n    assert total([]) == 0\n",
+    "raise ValueError(total([1000, 234]))\n\ndef test_x():\n    assert total([]) == 0\n",
+])
+def test_clue_error_hides_values(api, task, code):
+    v = clue(api, start(api, task), HEAD + code)
+    assert v["verdict"] == "error" and "1234" not in v["text"], v
+
+
+@pytest.mark.parametrize("body", [
+    "import dis\n    assert dis", "import linecache\n    assert linecache", "assert total.__code__.co_consts == ()", "assert total.__globals__",
+    "import tempfile\n    assert tempfile", "import numpy as np\n    np.save('/tmp/x', 1)\n    assert total([]) == 0", "assert getattr(total, 'x')",
+])
+def test_clue_must_test_behaviour(body):
+    assert "поведение" in drills.clue_problem(f"from solution import total\n\ndef test_a():\n    {body}\n", ["total"], [])
+
+
+def test_clue_needs_the_code_and_no_request():
+    assert "не импортирует" in drills.clue_problem("def test_a():\n    assert 1 + 1 == 2\n", ["total"], [])
+    assert drills.clue_problem("from solution import total\n\ndef test_a(request):\n    assert request.path\n", ["total"], [])
+
+
 def test_clue_does_not_leak_expected_value(api, task):
     did = start(api, task)
     v = clue(api, did, "from solution import total\n\n\ndef test_clue():\n    assert total([1000, 234]) == 1\n")
@@ -154,7 +193,7 @@ def test_not_found(api):
 
 
 def test_library_comparison_is_refused():
-    code = "import torch\nfrom solution import relu\n\ndef test_a():\n    assert torch.equal(relu(x), {})\n"
+    code = "import torch\nfrom solution import relu\n\ndef test_a():\n    x = torch.ones(3)\n    assert torch.equal(relu(x), {})\n"
     assert "сверять" in drills.clue_problem(code.format("torch.nn.functional.relu(x)"), ["relu"], ["torch.nn.functional"])
     assert "сверять" in drills.clue_problem(code.format("torch.relu(x)"), ["relu"], [])
     assert drills.clue_problem(code.format("torch.zeros(3)"), ["relu"], ["torch.nn.functional"]) == ""

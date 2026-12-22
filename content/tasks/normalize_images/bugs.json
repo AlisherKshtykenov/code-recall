@@ -7,6 +7,7 @@
       "principle": "Функция без inplace не имеет права менять вход вызывающего.",
       "inputs": "Проверяй не результат, а исходный тензор: сравни его с копией, сделанной до вызова.",
       "why": "Методы с подчёркиванием (sub_, div_) пишут прямо во вход. Без копии датасет в памяти нормируется заново каждую эпоху.",
+      "clue": "import torch\n\nfrom solution import normalize\n\n\ndef test_clue():\n    x = torch.zeros(3, 2, 2)\n    normalize(x, [0.5] * 3, [0.5] * 3)\n    assert (x == 0).all()\n",
       "edits": [
         {
           "find": "if not inplace:",
@@ -21,6 +22,7 @@
       "principle": "Поправка Бесселя увеличивает дисперсию: выборка в среднем занижает разброс.",
       "inputs": "Поправка заметна только на малом числе пикселей. Возьми крошечные картинки и unbiased=True.",
       "why": "Делить надо на n − 1, то есть умножать на n / (n − 1). На настоящем датасете разница незаметна, поэтому ловить её надо на крошечном.",
+      "clue": "import torch\n\nfrom solution import compute_mean_std\n\n\ndef test_clue():\n    x = torch.tensor([0.0, 2.0]).reshape(1, 1, 1, 2)\n    _, std = compute_mean_std(x, unbiased=True)\n    assert abs(std.item() - 2 ** 0.5) < 1e-5\n",
       "edits": [
         {
           "find": "count / (count - 1)",

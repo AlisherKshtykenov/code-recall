@@ -7,6 +7,7 @@
       "principle": "Метрикам ранжирования нужны вероятности, а не метки после порога.",
       "inputs": "Передай в score_metrics функцию, которая просто возвращает второй аргумент, и посмотри, что ей пришло.",
       "why": "После порога остаются только 0 и 1, и вся кривая сжимается в одну точку. Число выглядит правдоподобно, поэтому ему верят.",
+      "clue": "import torch\n\nfrom solution import evaluate\n\n\ndef test_clue():\n    loader = [(torch.tensor([[1.0], [2.0]]), torch.tensor([0, 1]))]\n    out = evaluate(torch.nn.Identity(), loader, {}, {\"spread\": lambda y, s: len(set(s.tolist()))})\n    assert out[\"spread\"] == 2  # две разные вероятности, а не две одинаковые метки\n",
       "edits": [
         {
           "find": "f(y_true, probs)",
@@ -21,6 +22,7 @@
       "principle": "Перед оценкой модель переводят в режим инференса: no_grad этого не делает.",
       "inputs": "Возьми модель, у которой поведение в train и eval разное, или проверь model.training после вызова.",
       "why": "no_grad экономит память, но dropout продолжает обнулять, а batch_norm — обновлять статистики. Оценка портит саму модель.",
+      "clue": "import torch\n\nfrom solution import evaluate\n\n\ndef test_clue():\n    model = torch.nn.Dropout(0.5)\n    model.train()\n    evaluate(model, [(torch.ones(4, 1), torch.ones(4))], {})\n    assert not model.training\n",
       "edits": [
         {
           "find": "    model.eval()  # dropout выключен, batch_norm — по накопленным статистикам\n",

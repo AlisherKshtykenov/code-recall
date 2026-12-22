@@ -8,6 +8,7 @@
 Расписание FSRS не меняется: чтение чужого кода и написание по памяти — разные навыки."""
 import ast
 import json
+import re
 import shutil
 import threading
 from datetime import datetime, timedelta
@@ -34,7 +35,7 @@ SEEDS = '''import random
 import pytest
 
 
-@pytest.fixture(params=[0, 1, 2], autouse=True)
+@pytest.fixture(params=[0, 1, 2], ids=["seed0", "seed1", "seed2"], autouse=True)
 def _recall_seed(request):
     random.seed(request.param)
     try:
@@ -293,7 +294,7 @@ def public(db, d: Drill) -> dict:
         correct, broken, mine = json.loads(d.correct), json.loads(d.broken), json.loads(d.files)
         where = bugs.changed(correct, broken)
         out["debrief"] = {**where, "principle": bug["principle"], "inputs": bug["inputs"], "why": bug["why"], "failing": json.loads(d.failing),
-                          "clue": mine.get(CLUE, "") if d.clue_ok else "",
+                          "clue": mine.get(CLUE, "") if d.clue_ok else "", "sample": bug.get("clue") or "",
                           "correct": correct.get(where["file"], ""), "broken": broken.get(where["file"], ""),
                           "mine": mine.get(where["file"], ""),
                           "same_fix": semantic.compare(mine.get(where["file"], ""), correct.get(where["file"], "")).get("equal", False)}
@@ -338,21 +339,32 @@ def save_time(did: int, body: TimeIn, db=Depends(get_db)):
 
 # ---------- улика ----------
 
-READS_FILES = ("inspect", "os", "sys", "pathlib", "subprocess", "importlib", "ast", "io", "builtins")
+# Улика проверяет поведение, поэтому лишнего ей не нужно. Это не песочница, а защита от нечаянного обхода:
+# исходный текст, счётчик прогонов в файле или окружение отличили бы сломанный код от верного без всякого понимания.
+ALLOWED_IMPORTS = {"torch", "torchvision", "numpy", "pandas", "scipy", "sklearn", "math", "cmath", "random", "statistics", "decimal", "fractions",
+                   "itertools", "functools", "operator", "collections", "copy", "string", "re", "json", "typing", "types", "dataclasses",
+                   "contextlib", "warnings", "pytest", "bricks", "slots", "__future__"}
+FORBIDDEN_CALLS = {"open", "eval", "exec", "compile", "globals", "locals", "vars", "getattr", "input", "breakpoint", "exit", "quit"}
+FORBIDDEN_ATTRS = {"save", "savez", "savez_compressed", "savetxt", "load", "loadtxt", "genfromtxt", "fromfile", "tofile", "memmap", "from_file",
+                   "read_csv", "read_text", "write_text", "read_bytes", "write_bytes", "to_csv", "to_pickle", "read_pickle", "os", "sys", "hub",
+                   "environ", "getsource", "skip", "importorskip", "exit", "xfail"}
+FIXTURES = {"monkeypatch", "recwarn", "device", "seed"}
 
 
-def clue_problem(code: str, names: list[str], forbidden_modules: list[str]) -> str:
+def clue_problem(code: str, names: list[str], forbidden_modules: list[str], modules: tuple = ("solution",)) -> str:
     """Почему улику нельзя принять ещё до прогона: '' — можно. Сверка с готовой функцией библиотеки не требует
     знать, что должно получиться, поэтому ожидаемое значение считают сами."""
     try:
         tree = ast.parse(code)
-    except SyntaxError as e:
-        return f"в улике синтаксическая ошибка, строка {e.lineno}: {e.msg}"
-    if not any(isinstance(n, ast.FunctionDef) and n.name.startswith("test_") for n in ast.walk(tree)):
+    except (SyntaxError, ValueError) as e:
+        return f"в улике синтаксическая ошибка, строка {getattr(e, 'lineno', '?')}: {getattr(e, 'msg', e)}"
+    nodes = list(ast.walk(tree))
+    tests = [n for n in nodes if isinstance(n, ast.FunctionDef) and n.name.startswith("test_")]
+    if not tests:
         return "в clue.py нет функции test_…: без неё проверять нечего"
-    if any(isinstance(n, ast.Assert) and isinstance(n.test, ast.Constant) for n in ast.walk(tree)):
+    if any(isinstance(n, ast.Assert) and isinstance(n.test, ast.Constant) for n in nodes):
         return "замени «assert ...» на настоящую проверку: вход и то, что от него ждёшь"
-    checks = [n for n in ast.walk(tree) if isinstance(n, ast.Assert)
+    checks = [n for n in nodes if isinstance(n, ast.Assert)
               or isinstance(n, ast.Call) and getattr(n.func, "attr", getattr(n.func, "id", "")).startswith(("assert", "raises"))]
     if not checks:
         return "в улике нет ни одного assert: она пройдёт на любом коде"
@@ -360,17 +372,28 @@ def clue_problem(code: str, names: list[str], forbidden_modules: list[str]) -> s
 
     def hit(mod: str) -> bool:
         return any(mod == b or mod.startswith(b + ".") for b in banned)
-    for n in ast.walk(tree):
+    behaviour, uses = "улика проверяет поведение функции, а не её исходный текст или окружение", False
+    for n in nodes:
         mods = [a.name for a in n.names] if isinstance(n, ast.Import) else \
             [n.module or "", *(f"{n.module}.{a.name}" for a in n.names)] if isinstance(n, ast.ImportFrom) else []
-        if any(m.split(".")[0] in READS_FILES for m in mods) or isinstance(n, ast.Name) and n.id in ("open", "__import__", "eval", "exec"):
-            return "улика проверяет поведение функции, а не её исходный текст"
+        for m in mods:
+            root = m.split(".")[0]
+            uses = uses or root in modules
+            if root not in ALLOWED_IMPORTS and root not in modules:
+                return f"{behaviour}: модуль {root} здесь не нужен"
+        used = n.id if isinstance(n, ast.Name) else n.attr if isinstance(n, ast.Attribute) else ""
+        if used.startswith("__") or isinstance(n, ast.Name) and used in FORBIDDEN_CALLS or isinstance(n, ast.Attribute) and used in FORBIDDEN_ATTRS:
+            return f"{behaviour}: убери {used}"
         bad = next((m for m in mods if hit(m)), None)
         if bad or isinstance(n, ast.Attribute) and (hit(ast.unparse(n)) or n.attr in names and isinstance(n.value, ast.Name)
                                                     and n.value.id in ("torch", "np", "numpy", "F")):
-            what = bad or ast.unparse(n)
-            return f"сверять с готовой {what} нельзя: посчитай ожидаемое сам или проверь свойство результата"
-    return ""
+            return f"сверять с готовой {bad or ast.unparse(n)} нельзя: посчитай ожидаемое сам или проверь свойство результата"
+    odd = next((a.arg for t in tests for a in t.args.args if a.arg not in FIXTURES and not t.decorator_list), None)
+    if odd:
+        return f"аргумент {odd} тесту взять неоткуда: создай вход внутри теста"
+    if any(n.arg == "request" or n.arg.startswith("tmp") for n in nodes if isinstance(n, ast.arg)):
+        return behaviour
+    return "" if uses else f"улика не импортирует {modules[0]}: она ничего не проверяет"
 
 
 def run_clue(t: Task, code: dict, clue: str, python: str) -> dict:
@@ -381,33 +404,66 @@ def run_clue(t: Task, code: dict, clue: str, python: str) -> dict:
         shutil.rmtree(d, ignore_errors=True)
 
 
+def by_test(res: dict) -> dict[str, list[dict]]:
+    """Прогоны одного теста с разными seed вместе: test_a[seed0], test_a[seed1-x] -> test_a, test_a[x]."""
+    out: dict[str, list[dict]] = {}
+    for x in res["tests"].values():
+        if x["status"] != "skip":
+            out.setdefault(re.sub(r"\[(.*)\]$", lambda m: "[" + "-".join(p for p in m[1].split("-") if not re.fullmatch(r"seed\d", p)) + "]", x["name"]), []).append(x)
+    return out
+
+
+def is_expectation(test: dict) -> bool:
+    """Не сбылось ожидание (assert, pytest.raises), а не сломалась сама улика."""
+    return test["status"] == "fail" and test["message"].startswith(("assert", "AssertionError", "Failed: DID NOT RAISE"))
+
+
+def clue_error(message: str, text: str) -> str:
+    """Тип ошибки и строка улики. Текст исключения показываем, только если в нём имена, а не данные: иначе
+    raise ValueError(результат) выдал бы, что возвращает верный код."""
+    kind = message.strip().split(":")[0].strip().split(".")[-1][:60] or "ошибка"
+    lines = re.findall(r"test_clue\.py:(\d+)", text)
+    said = message.strip().splitlines()[0][:200] if kind in ("NameError", "ImportError", "ModuleNotFoundError") else kind
+    return f"Ошибка в самой улике: {said}" + (f", строка {lines[-1]}" if lines else "")
+
+
 def judge(good: dict, bad: dict | None) -> dict:
-    """Приговор улике. Значения, которые вернул верный код, наружу не выходят: иначе ответ можно было бы списать."""
+    """Приговор улике, по каждому её тесту отдельно. Значения, которые вернул верный код, наружу не выходят."""
+    def no(verdict, text):
+        return {"ok": False, "verdict": verdict, "text": text}
     if good.get("timeout"):
-        return {"ok": False, "verdict": "slow", "text": f"Улика не уложилась в {CLUE_TIMEOUT} с. Возьми вход поменьше."}
+        return no("slow", f"Улика не уложилась в {CLUE_TIMEOUT} с. Возьми вход поменьше.")
     if good.get("collection_errors"):
-        return {"ok": False, "verdict": "error", "text": f"Улика не запустилась: {good['collection_errors'][0]['message']}"}
+        e = good["collection_errors"][0]
+        return no("error", clue_error(e["message"], e["text"]))
     if good.get("fatal"):
-        return {"ok": False, "verdict": "error", "text": good["fatal"]}
-    tests = list(good["tests"].values())
-    failed = [x for x in tests if x["status"] in ("fail", "error")]
-    if not any(x["status"] != "skip" for x in tests):
-        return {"ok": False, "verdict": "error", "text": "Ни один тест улики не выполнился."}
-    if failed:
-        msg = failed[0]["message"].strip().splitlines()[0] if failed[0]["message"].strip() else ""
-        if msg and not msg.startswith(("assert", "AssertionError")):
-            return {"ok": False, "verdict": "error", "text": f"Ошибка в самой улике: {msg[:300]}"}
-        if len(failed) < len(tests):
-            return {"ok": False, "verdict": "unstable", "text": "На верном коде улика то проходит, то падает. Возьми больше данных или допуск шире."}
-        return {"ok": False, "verdict": "wrong", "text": "Улика падает и на верном коде: значит, неверно само ожидание. Пересчитай, что должно получиться."}
-    caught = [x for x in (bad or {}).get("tests", {}).values() if x["status"] in ("fail", "error")]
-    if (bad or {}).get("timeout"):
-        return {"ok": False, "verdict": "slow", "text": "На сломанном коде улика зависла. Возьми вход поменьше."}
-    if not caught:
-        return {"ok": False, "verdict": "miss", "text": "Улика проходит и на сломанном коде: на этом входе дефект не виден. Поищи другой вход."}
-    if len(caught) < len(tests):
-        return {"ok": False, "verdict": "unstable", "text": "Улика ловит дефект не каждый раз. Возьми вход, где он виден всегда."}
-    return {"ok": True, "verdict": "caught", "text": "Дефект доказан: на верном коде улика проходит, на сломанном падает. Теперь найди причину и почини."}
+        return no("error", good["fatal"])
+    tests = by_test(good)
+    if not tests:
+        return no("error", "Ни один тест улики не выполнился.")
+    for name, runs in tests.items():
+        failed = [x for x in runs if x["status"] != "pass"]
+        broken = next((x for x in failed if not is_expectation(x)), None)
+        if broken:
+            return no("error", clue_error(broken["message"], broken["text"]))
+        which = f" ({name})" if len(tests) > 1 else ""
+        if failed and len(failed) < len(runs):
+            return no("unstable", f"На верном коде улика то проходит, то падает{which}. Возьми больше данных или допуск шире.")
+        if failed:
+            return no("wrong", f"Улика падает и на верном коде{which}: значит, неверно само ожидание. Пересчитай, что должно получиться.")
+    bad = bad or {}
+    if bad.get("timeout"):
+        return no("slow", "На сломанном коде улика зависла. Возьми вход поменьше.")
+    if bad.get("collection_errors"):
+        return no("error", "На сломанном коде улика не запустилась: вызывай функцию внутри теста, а не при импорте.")
+    if bad.get("fatal"):
+        return no("error", bad["fatal"])
+    fails = [(sum(x["status"] != "pass" for x in runs), len(runs)) for runs in by_test(bad).values()]
+    if any(n == total for n, total in fails):
+        return {"ok": True, "verdict": "caught", "text": "Дефект доказан: на верном коде улика проходит, на сломанном падает. Теперь найди причину и почини."}
+    if any(n for n, _ in fails):
+        return no("unstable", "Улика ловит дефект не каждый раз. Возьми вход, где он виден всегда.")
+    return no("miss", "Улика проходит и на сломанном коде: на этом входе дефект не виден. Поищи другой вход.")
 
 
 @router.post("/drills/{did}/clue")
@@ -418,7 +474,8 @@ def check_clue(did: int, db=Depends(get_db)):
     v = db.get(TaskVersion, d.version_id)
     files = json.loads(v.files)
     main = bricks.main_module(d.task, files)
-    bad = clue_problem(clue, bugs.public_names(correct.get(main, "")), taskfs.read_meta(files).get("forbidden_modules") or [])
+    bad = clue_problem(clue, bugs.public_names(correct.get(main, "")), taskfs.read_meta(files).get("forbidden_modules") or [],
+                       tuple(f[:-3].split("/")[0] for f in sorted(broken, key=lambda f: f != main)))
     if bad:
         return {"verdict": {"ok": False, "verdict": "error", "text": bad[0].upper() + bad[1:]}}  # не прогон — попыткой не считаем
     python = python_of(d)
@@ -430,7 +487,7 @@ def check_clue(did: int, db=Depends(get_db)):
 
     def work():
         good = run_clue(task, {**lib, **correct}, clue, python)
-        passed = not good.get("fatal") and all(x["status"] == "pass" for x in good["tests"].values())
+        passed = not good.get("fatal") and not good.get("collection_errors") and all(x["status"] in ("pass", "skip") for x in good["tests"].values())
         res = judge(good, run_clue(task, {**lib, **broken}, clue, python) if passed else None)
         if res["ok"]:
             with SessionLocal() as db2:
@@ -508,10 +565,11 @@ def fix_verdict(res: dict) -> dict:
     if counted and not failed:
         return {"ok": True, "verdict": "fixed", "text": "Починено: все скрытые тесты проходят."}
     rule = next((x for x in failed if is_rule(x)), None)
+    behaviour = [x for x in counted if not is_rule(x)]
+    if all(x["status"] != "pass" for x in behaviour):
+        return {"ok": False, "verdict": "crash", "text": "Не прошёл ни один тест: возможно, правка сломала код. Запусти его и посмотри на ошибку."}
     if rule:
         return {"ok": False, "verdict": "rule", "text": rule["message"].splitlines()[0].replace("AssertionError: ", "")[:300]}
-    if not counted or len(failed) == len([x for x in counted if not is_rule(x)]):
-        return {"ok": False, "verdict": "crash", "text": "Не прошёл ни один тест: возможно, правка сломала код. Запусти его и посмотри на ошибку."}
     return {"ok": False, "verdict": "still", "text": f"Ещё не починено: скрытых тестов падает {len(failed)} из {len(counted)}."}
 
 

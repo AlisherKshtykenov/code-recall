@@ -7,6 +7,7 @@
       "principle": "F1 — гармоническое среднее precision и recall, оно тянется к худшему из двух.",
       "inputs": "Нужен случай, где precision и recall сильно различаются. Когда они равны, любое среднее одинаково.",
       "why": "При recall = 1 и precision = 0.1 обычное среднее даёт 0.55, а F1 — 0.18. Весь смысл F1 в том, что одну метрику нельзя купить ценой другой.",
+      "clue": "from solution import f1_score\n\n\ndef test_clue():\n    # precision 0.25, recall 1: гармоническое среднее 0.4, арифметическое 0.625\n    assert abs(f1_score([1, 0, 0, 0], [1, 1, 1, 1]) - 0.4) < 1e-9\n",
       "edits": [
         {
           "find": "2 * tp / np.where(empty, 1, denom)",

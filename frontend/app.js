@@ -1163,6 +1163,7 @@ async function viewStats() {
     const line = (vals, cls) => { if (!vals.length) return ""; const W = 300, H = 70, mx = Math.max(...vals), mn = Math.min(...vals);
       const x = i => vals.length === 1 ? W / 2 : i * W / (vals.length - 1), y = v => H - 8 - (mx === mn ? .5 : (v - mn) / (mx - mn)) * (H - 16);
       return `<svg viewBox="0 0 ${W} ${H}" class="spark ${cls}" preserveAspectRatio="none"><path d="${vals.map((v, i) => `${i ? "L" : "M"}${x(i)},${y(v)}`).join("")}"/></svg>`; };
+    if (!$("#prog")) return;  // уже ушли со страницы
     $("#prog").innerHTML = list.length ? `<div class="row"><span class="muted">Оценка</span><span class="grow"></span><span class="faint small">от ${Math.min(...sc)} до ${Math.max(...sc)}</span></div>${line(sc, "")}
       <div class="row mt"><span class="muted">Время, мин</span><span class="grow"></span><span class="faint small">от ${Math.min(...tm)} до ${Math.max(...tm)} мин</span></div>${line(tm, "t")}
       <p class="faint small">${list.length} ${plural(list.length, "попытка", "попытки", "попыток")} · последняя справа</p>` : '<p class="muted">сданных попыток нет</p>';

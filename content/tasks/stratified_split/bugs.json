@@ -7,6 +7,7 @@
       "principle": "Лишнее место при округлении достаётся классу с наибольшим остатком.",
       "inputs": "Возьми классы, чьи точные доли в тесте не целые и с разными остатками, и посчитай объекты каждого класса.",
       "why": "Если точные доли 1.8 и 3.2, правильно взять 2 и 3, а не 1 и 4. На редком классе одна такая единица меняет метрику теста вдвое.",
+      "clue": "import numpy as np\n\nfrom solution import stratified_split\n\n\ndef test_clue():\n    y = np.array([0] * 19 + [1] * 11)\n    _, test = stratified_split(y, test_size=10, stratify=y, random_state=0)\n    assert (test == 1).sum() == 4  # 11 / 30 * 10 = 3.67, ближе к 4\n",
       "edits": [
         {
           "find": "-remainder))",
