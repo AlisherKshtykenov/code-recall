@@ -1,0 +1,34 @@
+{
+  "bugs": [
+    {
+      "id": "first-step",
+      "mode": "scratch",
+      "symptom": "Без momentum всё верно, а с momentum самый первый шаг не двигает веса.",
+      "principle": "Буфер скорости на первом шаге равен самому градиенту, а не нулю.",
+      "inputs": "Один параметр, momentum=0.9, один шаг. Сдвинулся ли вес и на сколько?",
+      "why": "В torch первый буфер — копия градиента. Нулевой старт выглядит естественно, но пропускает целый шаг, и кривые обучения перестают совпадать с torch.",
+      "clue": "import torch\n\nfrom solution import SGD\n\n\ndef test_clue():\n    p = torch.tensor([1.0], requires_grad=True)\n    p.grad = torch.tensor([2.0])\n    SGD([p], lr=0.1, momentum=0.9).step()\n    assert abs(p.item() - 0.8) < 1e-6\n",
+      "edits": [
+        {
+          "find": "buf = grad.detach().clone()",
+          "replace": "buf = torch.zeros_like(grad)"
+        }
+      ]
+    },
+    {
+      "id": "nesterov",
+      "mode": "scratch",
+      "symptom": "Обычный momentum совпадает с torch, а с nesterov=True траектория другая.",
+      "principle": "Нестеров делает шаг по градиенту плюс momentum, умноженный на скорость, а не наоборот.",
+      "inputs": "На первом шаге буфер равен градиенту, и обе формулы совпадают. Нужны два шага с разными градиентами.",
+      "why": "g + μ·v и v + μ·g похожи, а на первом шаге равны. Поэтому проверка одним шагом такую ошибку не видит.",
+      "clue": "import torch\n\nfrom solution import SGD\n\n\ndef test_clue():\n    p = torch.tensor([0.0], requires_grad=True)\n    opt = SGD([p], lr=1.0, momentum=0.5, nesterov=True)\n    p.grad = torch.tensor([1.0])\n    opt.step()  # buf = 1, шаг 1 + 0.5 * 1\n    p.grad = torch.tensor([0.0])\n    opt.step()  # buf = 0.5, шаг 0 + 0.5 * 0.5\n    assert abs(p.item() + 1.75) < 1e-6\n",
+      "edits": [
+        {
+          "find": "grad.add(buf, alpha=mom) if group[\"nesterov\"]",
+          "replace": "buf.add(grad, alpha=mom) if group[\"nesterov\"]"
+        }
+      ]
+    }
+  ]
+}

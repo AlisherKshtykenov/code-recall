@@ -1,0 +1,19 @@
+{
+  "bugs": [
+    {
+      "id": "grad-zero",
+      "mode": "scratch",
+      "symptom": "Все значения верные, но градиент отличается от torch, если в тензоре есть нули.",
+      "principle": "Производная в точке излома — это договорённость, и у torch она равна 0.",
+      "inputs": "Значения сравнивать бесполезно. Сделай тензор с requires_grad и нулём внутри, вызови backward и посмотри на .grad.",
+      "why": "Нулей в сетях много: после прошлого ReLU, паддинга, обнуления. Одна граница в условии включает градиент там, где его быть не должно, а по значениям это не увидеть.",
+      "clue": "import torch\n\nfrom solution import relu\n\n\ndef test_clue():\n    x = torch.tensor([0.0, 2.0], requires_grad=True)\n    relu(x).sum().backward()\n    assert x.grad.tolist() == [0.0, 1.0]\n",
+      "edits": [
+        {
+          "find": "input <= 0",
+          "replace": "input < 0"
+        }
+      ]
+    }
+  ]
+}

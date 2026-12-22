@@ -252,4 +252,5 @@ def today_lists(db) -> dict:
                 upcoming.append(item)
     overdue.sort(key=lambda x: x["due_at"])
     upcoming.sort(key=lambda x: x["due_at"])
-    return {"overdue": overdue, "due": due, "new": new, "upcoming": upcoming, "reviews": reviews}
+    from . import drills
+    return {"overdue": overdue, "due": due, "new": new, "upcoming": upcoming, "reviews": reviews, "drill": drills.suggestion(db, tasks)}

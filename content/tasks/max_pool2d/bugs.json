@@ -1,0 +1,34 @@
+{
+  "bugs": [
+    {
+      "id": "pad-zero",
+      "mode": "scratch",
+      "symptom": "На картах после ReLU всё верно, а на картах с отрицательными числами по краям появляются нули.",
+      "principle": "Отступ в max-pooling не должен выигрывать максимум: он равен −∞, а не нулю.",
+      "inputs": "Нужен padding=1 и вход, где у края все числа отрицательные.",
+      "why": "Для неотрицательного входа ноль безобиден, поэтому тесты на случайных числах от 0 до 1 ничего не заметят. На отрицательных ноль становится максимумом, которого во входе нет.",
+      "clue": "import torch\n\nfrom solution import max_pool2d\n\n\ndef test_clue():\n    out = max_pool2d(-torch.ones(1, 1, 4, 4), 3, stride=1, padding=1)\n    assert (out == -1).all()\n",
+      "edits": [
+        {
+          "find": "float(\"-inf\")",
+          "replace": "0.0"
+        }
+      ]
+    },
+    {
+      "id": "indices-width",
+      "mode": "scratch",
+      "symptom": "Максимумы верные, но return_indices указывает не на те пиксели.",
+      "principle": "Плоский индекс считается по ширине входа, а не по ширине выхода.",
+      "inputs": "Вызови с return_indices=True и сверь: значение входа по индексу должно равняться максимуму.",
+      "why": "Индексы используют в max_unpool: с шириной выхода значения разложатся по чужим местам. Первая строка окон при этом верна, и маленькая проверка обманет.",
+      "clue": "import torch\n\nfrom solution import max_pool2d\n\n\ndef test_clue():\n    x = torch.arange(16.0).reshape(1, 1, 4, 4)\n    out, idx = max_pool2d(x, 2, return_indices=True)\n    assert (x.flatten()[idx.flatten()] == out.flatten()).all()  # индекс указывает на сам максимум\n",
+      "edits": [
+        {
+          "find": "indices = rows * W + cols",
+          "replace": "indices = rows * Wo + cols"
+        }
+      ]
+    }
+  ]
+}

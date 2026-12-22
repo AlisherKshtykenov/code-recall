@@ -1,0 +1,34 @@
+{
+  "bugs": [
+    {
+      "id": "no-bias-correction",
+      "mode": "scratch",
+      "symptom": "Первые шаги получаются намного крупнее, чем lr, а к тысячному шагу всё выравнивается.",
+      "principle": "Сглаженные моменты стартуют с нуля и сначала занижены. Поправка на смещение нужна обоим.",
+      "inputs": "Достаточно одного шага: у Adam первый шаг по модулю почти равен lr, какой бы ни был градиент.",
+      "why": "v на первом шаге равен 0.001·g², корень из него в 31 раз меньше |g|. Без поправки знаменатель мал, и первый шаг улетает примерно в 30 раз дальше.",
+      "clue": "import torch\n\nfrom solution import Adam\n\n\ndef test_clue():\n    p = torch.tensor([1.0], requires_grad=True)\n    p.grad = torch.tensor([5.0])\n    Adam([p], lr=0.01).step()\n    assert abs(p.item() - 0.99) < 1e-4  # первый шаг по модулю равен lr\n",
+      "edits": [
+        {
+          "find": "denom = (v.sqrt() / math.sqrt(bias2)).add_(eps)",
+          "replace": "denom = v.sqrt().add_(eps)"
+        }
+      ]
+    },
+    {
+      "id": "decoupled-lr",
+      "mode": "scratch",
+      "symptom": "С decoupled_weight_decay=True веса сжимаются к нулю за несколько шагов.",
+      "principle": "В AdamW затухание весов тоже масштабируется шагом обучения lr.",
+      "inputs": "Включи decoupled_weight_decay и заметный weight_decay, дай нулевой градиент: останется только затухание.",
+      "why": "Без lr веса теряют долю wd на каждом шаге. При lr = 0.001 это в тысячу раз сильнее задуманного, и регуляризация съедает модель.",
+      "clue": "import torch\n\nfrom solution import Adam\n\n\ndef test_clue():\n    p = torch.tensor([1.0], requires_grad=True)\n    p.grad = torch.tensor([0.0])\n    Adam([p], lr=0.1, weight_decay=0.5, decoupled_weight_decay=True).step()\n    assert abs(p.item() - 0.95) < 1e-5  # 1 - lr * wd\n",
+      "edits": [
+        {
+          "find": "p.mul_(1 - lr * wd)",
+          "replace": "p.mul_(1 - wd)"
+        }
+      ]
+    }
+  ]
+}

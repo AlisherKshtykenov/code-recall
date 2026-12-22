@@ -50,6 +50,7 @@ class Task(Base):
                             cascade="all, delete-orphan")
     attempts = relationship("Attempt", back_populates="task", order_by="Attempt.started_at",
                             cascade="all, delete-orphan")
+    drills = relationship("Drill", back_populates="task", order_by="Drill.id", cascade="all, delete-orphan")
 
     @property
     def current(self):
@@ -175,6 +176,53 @@ class Attempt(Base):
     task = relationship("Task", back_populates="attempts")
     reviews = relationship("ReviewSession", back_populates="attempt", order_by="ReviewSession.started_at",
                            cascade="all, delete-orphan")
+    readme_opened = Column(Text, default="[]")  # JSON: какие разделы README открывал на повторе (на оценку не влияет)
+    check_runs = relationship("CheckRun", back_populates="attempt", order_by="CheckRun.id", cascade="all, delete-orphan")
+
+
+class CheckRun(Base):
+    """Одна проверка в попытке («Проверить» или «Сдать»): код на этот момент и какие тесты упали.
+    Строка создаётся до прогона, поэтому код и результат всегда относятся друг к другу."""
+    __tablename__ = "check_runs"
+    id = Column(Integer, primary_key=True)
+    attempt_id = Column(Integer, ForeignKey("attempts.id"), nullable=False, index=True)
+    kind = Column(String, default="check")  # check | submit
+    at = Column(DateTime, default=datetime.now)
+    total_ms = Column(Integer, default=0)  # время решения к этому моменту
+    status = Column(String, default="running")  # running | ok | fatal (не запустилось) | timeout | stopped
+    passed = Column(Integer, default=0)
+    total = Column(Integer, default=0)
+    failed = Column(Text, default="[]")  # JSON [{id, name, brick, message}] — без traceback
+    note = Column(Text, default="")  # что помешало прогону
+    files = Column(Text, default="")  # JSON {файл: код}; "" — код не менялся с прошлой проверки
+
+    attempt = relationship("Attempt", back_populates="check_runs")
+
+
+class Drill(Base):
+    """«Расследование»: рабочий код с одним внесённым дефектом. Код снят снимком, поэтому новая версия задачи
+    или правка каталога bugs.json начатое расследование не ломает. На расписание FSRS не влияет."""
+    __tablename__ = "drills"
+    id = Column(Integer, primary_key=True)
+    task_id = Column(Integer, ForeignKey("tasks.id"), nullable=False, index=True)
+    version_id = Column(Integer, ForeignKey("task_versions.id"), nullable=False)
+    mode = Column(String, default="scratch")
+    bug_id = Column(String, nullable=False)
+    bug = Column(Text, default="{}")  # JSON: дефект из каталога (симптом, принцип, входы, почему)
+    correct = Column(Text, default="{}")  # JSON {файл: верный код}
+    broken = Column(Text, default="{}")  # JSON {файл: код с дефектом}
+    files = Column(Text, default="{}")  # JSON {файл: что сейчас в редакторе}, вместе с clue.py
+    failing = Column(Text, default="[]")  # JSON: тесты задачи, которые падают на сломанном коде
+    status = Column(String, default="active")  # active | fixed | gave_up
+    clue_ok = Column(Integer, default=0)  # улика поймала дефект
+    clue_tries = Column(Integer, default=0)
+    fix_tries = Column(Integer, default=0)
+    hints = Column(Integer, default=0)  # сколько ступеней подсказок открыто
+    total_ms = Column(Integer, default=0)
+    started_at = Column(DateTime, default=datetime.now)
+    finished_at = Column(DateTime, nullable=True)
+
+    task = relationship("Task", back_populates="drills")
 
 
 class ReviewSession(Base):
@@ -273,11 +321,45 @@ def migrate_topics():
         db.commit()
 
 
+def forget_task(db, task_id: int):
+    """Следы удаляемой задачи в таблицах без каскада. SQLite отдаёт освободившийся id следующей новой задаче,
+    и та унаследовала бы чужое расписание."""
+    db.query(Schedule).filter_by(task_id=task_id).delete()
+    db.query(BrickEvent).filter_by(task_id=task_id).delete()
+    # повторы чужих кирпичиков, написанных внутри этой задачи, — их собственная история: остаются без ссылки на неё
+    db.query(BrickEvent).filter_by(parent_task_id=task_id).update({"parent_task_id": 0, "attempt_id": 0})
+
+
+def drop_orphans():
+    """Строки задач, удалённых до появления forget_task."""
+    with SessionLocal() as db:
+        alive = {i for (i,) in db.query(Task.id)}
+        for (i,) in {*db.query(Schedule.task_id).distinct(), *db.query(BrickEvent.task_id).distinct(),
+                     *db.query(BrickEvent.parent_task_id).distinct()}:
+            if i and i not in alive:
+                forget_task(db, i)
+        db.commit()
+
+
+def backup_before_drills():
+    """База прежней версии: копия в backups/manual/ до того, как появятся новые таблицы и уйдут осиротевшие строки."""
+    if not DB_PATH.exists():
+        return
+    con = sqlite3.connect(DB_PATH)
+    tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    con.close()
+    if "attempts" in tables and "drills" not in tables:
+        from .backup import manual_backup
+        manual_backup("before-drills")
+
+
 def init_db():
     drop_notebook_era()
+    backup_before_drills()
     Base.metadata.create_all(engine)
     add_missing_columns()
     migrate_topics()
+    drop_orphans()
 
 
 def get_setting(db, key, default=""):

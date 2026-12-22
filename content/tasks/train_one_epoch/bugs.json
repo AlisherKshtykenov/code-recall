@@ -1,0 +1,42 @@
+{
+  "bugs": [
+    {
+      "id": "batch-mean",
+      "mode": "scratch",
+      "symptom": "Когда число объектов делится на размер батча, потеря верная. Иначе немного врёт.",
+      "principle": "Средняя потеря эпохи — по объектам, а не среднее средних по батчам.",
+      "inputs": "Последний батч должен быть меньше остальных и сильно от них отличаться.",
+      "why": "Батч из одного объекта получает тот же вес, что батч из 64. Один неудачный хвост меняет цифру эпохи, и кривые обучения шумят.",
+      "clue": "import torch\n\nfrom solution import train_one_epoch\n\n\ndef test_clue():\n    model = torch.nn.Linear(1, 1)\n    x, y = torch.arange(3.0).reshape(3, 1), torch.zeros(3)\n    loss = lambda p, t: ((p - t) ** 2).mean()\n    want = loss(model(x), y.reshape(3, 1)).item()\n    loader = [(x[:2], y[:2]), (x[2:], y[2:])]  # последний батч меньше\n    got = train_one_epoch(model, loader, loss, torch.optim.SGD(model.parameters(), lr=0.0))\n    assert abs(got - want) < 1e-4\n",
+      "edits": [
+        {
+          "find": "total += value.item() * len(x)",
+          "replace": "total += value.item()"
+        },
+        {
+          "find": "count += len(x)",
+          "replace": "count += 1"
+        }
+      ]
+    },
+    {
+      "id": "zero-grad-once",
+      "mode": "scratch",
+      "symptom": "На одном батче обучение верное, а на нескольких потеря начинает прыгать и растёт.",
+      "principle": "backward складывает градиенты с прошлыми. Их обнуляют перед каждым батчем.",
+      "inputs": "Нужно не меньше двух батчей. Сравни веса после эпохи с двумя шагами, посчитанными отдельно.",
+      "why": "Обнуление вне цикла выглядит аккуратно, но каждый шаг идёт по сумме всех прошлых градиентов: чем длиннее эпоха, тем больше шаг.",
+      "clue": "import torch\n\nfrom solution import train_one_epoch\n\n\ndef test_clue():\n    model = torch.nn.Linear(1, 1)\n    batch = (torch.ones(2, 1), torch.zeros(2))\n    loss = lambda p, t: p.mean()  # градиент по весу всегда 1\n    before = model.weight.item()\n    train_one_epoch(model, [batch, batch], loss, torch.optim.SGD(model.parameters(), lr=0.1))\n    assert abs(before - model.weight.item() - 0.2) < 1e-5  # два одинаковых шага по 0.1\n",
+      "edits": [
+        {
+          "find": "    for batch in loader:\n",
+          "replace": "    optimizer.zero_grad()\n    for batch in loader:\n"
+        },
+        {
+          "find": "        optimizer.zero_grad()  # градиенты прошлого батча не должны складываться с новыми\n",
+          "replace": ""
+        }
+      ]
+    }
+  ]
+}

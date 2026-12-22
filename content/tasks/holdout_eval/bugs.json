@@ -1,0 +1,34 @@
+{
+  "bugs": [
+    {
+      "id": "leakage",
+      "mode": "scratch",
+      "symptom": "Оценка всегда чуть лучше, чем потом на новых данных.",
+      "principle": "Тест честен, только если модель его не видела.",
+      "inputs": "Возьми модель, которая умеет запоминать (1 ближайший сосед), и случайные метки: честная оценка не может быть идеальной. Или своя заглушка, которая запоминает размер X в fit.",
+      "why": "Утечка не роняет ни одной проверки формы или типа, а цифру делает только красивее. Поэтому её ищут специально, а не ждут ошибки.",
+      "clue": "import numpy as np\n\nfrom solution import holdout_eval\n\n\ndef test_clue():\n    seen = []\n\n    class Spy:\n        def fit(self, X, y):\n            seen.append(len(X))\n\n        def predict(self, X):\n            return np.zeros(len(X))\n    holdout_eval(Spy(), np.arange(20).reshape(20, 1), np.array([0, 1] * 10), {}, test_size=0.2)\n    assert seen == [16]\n",
+      "edits": [
+        {
+          "find": "model.fit(X_tr, y_tr)",
+          "replace": "model.fit(X, y)"
+        }
+      ]
+    },
+    {
+      "id": "mutates-model",
+      "mode": "scratch",
+      "symptom": "Метрики верные, но переданная модель после вызова уже обучена.",
+      "principle": "Функция оценки обучает копию и не трогает объект вызывающего.",
+      "inputs": "Проверяй не результат, а сам estimator до и после вызова.",
+      "why": "Если сравнивать несколько разбиений одной и той же моделью, состояние протекает из прогона в прогон, особенно с warm_start.",
+      "clue": "import numpy as np\n\nfrom solution import holdout_eval\n\n\ndef test_clue():\n    class Model:\n        fitted = False\n\n        def fit(self, X, y):\n            self.fitted = True\n\n        def predict(self, X):\n            return np.zeros(len(X))\n    model = Model()\n    holdout_eval(model, np.arange(20).reshape(20, 1), np.array([0, 1] * 10), {}, test_size=0.2)\n    assert not model.fitted\n",
+      "edits": [
+        {
+          "find": "model = copy.deepcopy(estimator)",
+          "replace": "model = estimator"
+        }
+      ]
+    }
+  ]
+}

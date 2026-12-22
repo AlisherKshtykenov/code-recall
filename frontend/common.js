@@ -10,7 +10,7 @@ async function api(path, opts = {}) {
   }
   const r = await fetch(path, opts);
   const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(data.detail || r.statusText);
+  if (!r.ok) throw new Error(typeof data.detail === "string" ? data.detail : arr(data.detail)[0]?.msg || r.statusText);
   return data;
 }
 

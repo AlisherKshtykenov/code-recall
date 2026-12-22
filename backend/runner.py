@@ -38,6 +38,7 @@ class Job:
         self.outputs: list[dict] = []
         self.rev = 0  # растёт, когда уже отданный вывод переписан (склейка текста)
         self.result = None
+        self.stopped = False  # прогон остановил человек («Остановить»)
         self.created = time.time()
         self._partial = {"stdout": "", "stderr": ""}
         self._size = 0
@@ -263,6 +264,7 @@ def interrupt(key: str):
         w.interrupt()
     for job in JOBS.values():  # и прогон тестов этой попытки
         if job.state != "done" and getattr(job, "owner", None) == key and getattr(job, "proc", None):
+            job.stopped = True
             kill_tree(job.proc)
 
 
@@ -360,6 +362,8 @@ def run_pytest(python: str, run_dir: Path, timeout: float, job: Job | None = Non
         status = "fail" if failure is not None else "error" if error is not None else \
             "skip" if skipped is not None else "pass"
         tid = f"{Path(file).name}::{name}"
+        if tid in res["tests"]:  # одно имя в двух классах файла: без класса упавший тест затёрся бы прошедшим
+            tid = f"{Path(file).name}::{cls.split('.')[-1]}::{name}"
         res["tests"][tid] = {"id": tid, "file": Path(file).name, "name": name, "status": status,
                              "time": float(case.get("time") or 0), "message": (node.get("message") if node is not None else "") or "",
                              "text": ((node.text or "") if node is not None else "")[-4000:]}

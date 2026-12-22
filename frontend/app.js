@@ -16,8 +16,8 @@ function paintStreak() {
 paintStreak();
 
 const routes = { today: viewToday, tasks: viewTasks, task: viewTask, attempt: viewAttempt, edit: viewEdit,
-                 journal: viewJournal, review: viewReview, stats: viewStats, settings: viewSettings, assemble: viewAssemble, map: viewMap, builder: viewBuilder, help: viewHelp };
-let lastHash = location.hash, skipRoute = false;
+                 journal: viewJournal, review: viewReview, stats: viewStats, settings: viewSettings, assemble: viewAssemble, map: viewMap, drill: viewDrill, builder: viewBuilder, help: viewHelp };
+let lastHash = location.hash, skipRoute = false, turn = 0, drawing = Promise.resolve();
 function route() {
   if (skipRoute) { skipRoute = false; return; }
   // из незаконченной попытки не уходим молча: она сохранится как брошенная
@@ -27,13 +27,20 @@ function route() {
     return;
   }
   lastHash = location.hash;
+  if (current?.leaving) drawing = Promise.all([drawing, current.leaving]);  // следующий экран увидит уже сохранённую попытку
   if (current) { current.dispose(); current = null; }
   const [name, ...args] = location.hash.replace(/^#\/?/, "").split("/");
-  const nav = { task: "tasks", attempt: "journal", edit: "tasks", review: "journal", assemble: "tasks", map: "map", builder: "builder" }[name] || name || "today";
+  const nav = { task: "tasks", attempt: "journal", drill: "tasks", edit: "tasks", review: "journal", assemble: "tasks", map: "map", builder: "builder" }[name] || name || "today";
   $$(".topbar nav a").forEach(a => a.classList.toggle("active", a.dataset.r === nav));
-  document.body.classList.remove("ide-mode");
-  view.innerHTML = '<div class="muted spinner">загрузка</div>';
-  (routes[name] || viewToday)(...args).catch(e => { view.innerHTML = `<div class="card err">Ошибка: ${esc(e.message)}</div>`; });
+  // быстрый переход: прошлый экран ещё ждёт данные и дорисовался бы поверх нового — даём ему закончить (не дольше 3 с)
+  const my = ++turn, loading = () => { document.body.classList.remove("ide-mode"); view.innerHTML = '<div class="muted spinner">загрузка</div>'; };
+  loading();
+  drawing = Promise.race([drawing, new Promise(r => setTimeout(r, 3000))]).then(async () => {
+    if (my !== turn) return;
+    if (current) { current.dispose(); current = null; }
+    loading();
+    await (routes[name] || viewToday)(...args).catch(e => { view.innerHTML = `<div class="card err">Ошибка: ${esc(e.message)}</div>`; });
+  });
 }
 window.addEventListener("hashchange", route);
 route();
@@ -101,6 +108,9 @@ async function viewToday() {
         ${t.reviews.map(r => `<div class="trow2" data-review="${r.id}"><div class="tr-main"><b>${esc(r.title)}</b><div class="muted small">${esc(r.reason)}</div></div>${modeBadge(r.mode, { short: true })}<button class="small primary">Продолжить</button></div>`).join("")}</section>` : ""}
       ${card("Просрочено", "fail", overdue, { cls: "due" })}
       ${card("На сегодня", "due", due, { cls: "due" })}
+      ${t.drill ? `<section class="tcard"><header><i class="dot-new"></i><h2>Расследование</h2><span class="grow"></span><span class="faint small">в коде один дефект</span></header>
+        <div class="trow2" data-drill><div class="tr-main"><b class="mono">${esc(t.drill.name)}</b><div class="small">${esc(t.drill.symptom)}</div><div class="muted small">${esc(t.drill.reason)}</div></div>
+          <button class="small">${t.drill.drill ? "Продолжить" : "Расследовать"}</button></div></section>` : ""}
     </div><div>
       ${card("Слабые кирпичики", "fail", weak, { compact: true, inline: true, button: "Повторить", note: "из ошибок в больших задачах", scoreOf: r => r.last_score })}
       ${card("Новые", "new", t.new.slice(0, 8), { mini: true, inline: true, total: t.new.length })}${t.new.length > 8 ? `<p class="faint small">и ещё ${t.new.length - 8} — в <a href="#/tasks">Задачах</a></p>` : ""}
@@ -110,6 +120,8 @@ async function viewToday() {
   $$("[data-go]").forEach(b => b.onclick = e => { e.stopPropagation(); startAttempt(b.dataset.go, b.dataset.mode); });
   $$(".trow2[data-id]").forEach(tr => tr.onclick = () => { location.hash = `#/task/${tr.dataset.id}`; });
   $$(".trow2[data-review]").forEach(tr => tr.onclick = () => { location.hash = `#/review/${tr.dataset.review}`; });
+  const dr = $("[data-drill]");
+  if (dr) dr.onclick = () => t.drill.drill ? (location.hash = `#/drill/${t.drill.drill}`) : startDrill(t.drill.task_id);
   const gf = $("#go-first");
   if (gf) gf.onclick = () => startAttempt(first.id, first.mode);
   const tn = $("#take-new");
@@ -315,7 +327,7 @@ async function viewTask(id, tab = "about") {
     ${t.broken ? `<div class="alert err"><b>Сломано зависимостью</b> — ${esc(t.broken)}<p class="muted small">Тесты задачи упали на эталоне после смены эталона кирпичика; такие тесты не влияют на оценку.</p>
       <button class="small" id="recheck">Перепроверить</button></div>` : ""}
     ${t.modes.length ? `${MODES.map(modeCard).join("")}
-      <button class="primary go-big" id="go"></button><div class="faint small go-note" id="go-note"></div>`
+      <button class="primary go-big" id="go"></button><div class="faint small go-note" id="go-note"></div><div id="drill-box"></div>`
       : `<div class="card">${emptyState({ icon: "book", title: "Концепт", text: "Только README — без эталона и тестов, в повторения не входит." })}</div>`}
     <div class="tabs">${[["about", "README"], ["attempts", `Попытки <span class="faint">${t.attempts || ""}</span>`], ["compose", "Состав"], ["versions", "Версии"], ["settings", "Настройки"]]
       .map(([k, n]) => `<a href="#/task/${id}/${k}" class="${k === tab ? "active" : ""}">${n}</a>`).join("")}</div>
@@ -342,6 +354,7 @@ async function viewTask(id, tab = "about") {
   };
   const rc = $("#recheck");
   if (rc) rc.onclick = async () => { rc.disabled = true; const { job } = await api(`/api/tasks/${t.id}/recheck`, { method: "POST" }); await followJob(job, () => {}); viewTask(id, tab); };
+  if ($("#drill-box")) drillBlock($("#drill-box"), t);
   const box = $("#tab");
   if (tab === "compose") return renderComposition(box, id);
   if (tab === "about") {
@@ -449,29 +462,29 @@ async function bindDataPrompt(taskId, ide) {
 }
 
 // ---------------- Журнал ----------------
-const JSTATUS = { active: "warn", checking: "warn", abandoned: "err", passed: "ok", partial: "warn", failed: "err" };
+const JSTATUS = { fixed: "ok", gave_up: "warn", active: "warn", checking: "warn", abandoned: "err", passed: "ok", partial: "warn", failed: "err" };
 
 // Таблица попыток и «работы над ошибками» (стр. 23). opts.task_id — только одна задача.
 const JF = [["", "все", () => true], ["library", "библиотека", r => r.mode === "library"], ["scratch", "с нуля", r => r.mode === "scratch"],
   ["abandoned", "брошенные", r => r.status === "abandoned"], ["errors", "с ошибками", r => ["abandoned", "partial", "failed"].includes(r.status)],
-  ["reviews", "работа над ошибками", r => r.type === "review"]];
+  ["reviews", "работа над ошибками", r => r.type === "review"], ["drills", "расследования", r => r.type === "drill"]];
 async function journalTable(box, opts = {}, filter = "") {
   const all = await api(`/api/journal?${new URLSearchParams(opts.task_id ? { task_id: opts.task_id } : {})}`);
   const pass = (JF.find(f => f[0] === filter) || JF[0])[2], rows = all.filter(pass);
   box.innerHTML = `<div class="row jr-filters">${JF.map(([k, n, f]) => { const c = all.filter(f).length;
       return `<button class="fchip ${k === filter ? "sel" : ""}" data-f="${k}" ${c || !k ? "" : "disabled"}>${n} <span class="faint">${c}</span></button>`; }).join("")}</div>
     ${rows.length ? `<div class="scroll-x"><table class="jr-table"><thead><tr><th>Дата</th>${opts.task_id ? "" : "<th>Задача</th>"}<th>Режим</th><th>Тип</th><th>Статус</th><th>Оценка</th><th>Время</th><th>«Проверить»</th><th>Эталон</th><th>Что пошло не так</th><th></th></tr></thead><tbody>
-    ${rows.map(r => `<tr class="link" data-open="${r.type === "review" ? `#/review/${r.id}${r.status === "active" ? "" : "/report"}` : `#/attempt/${r.id}`}">
+    ${rows.map(r => `<tr class="link" data-open="${r.type === "drill" ? `#/drill/${r.id}` : r.type === "review" ? `#/review/${r.id}${r.status === "active" ? "" : "/report"}` : `#/attempt/${r.id}`}">
       <td class="nowrap muted">${fmtDate(r.date)}</td>${opts.task_id ? "" : `<td><span class="title">${esc(r.task)}</span></td>`}
       <td>${r.mode ? modeBadge(r.mode, { short: true }) : ""}</td>
-      <td class="nowrap">${r.type === "review" ? `работа над ошибками${r.status === "active" ? ` <span class="faint small">шаг ${r.step}/3</span>` : ""}` : "попытка"}</td>
+      <td class="nowrap">${r.type === "review" ? `работа над ошибками${r.status === "active" ? ` <span class="faint small">шаг ${r.step}/3</span>` : ""}` : r.type === "drill" ? "расследование" : "попытка"}</td>
       <td><span class="badge dot ${JSTATUS[r.status] || ""}">${esc(r.status_name)}</span></td>
       <td class="mono-num">${r.score ?? '<span class="faint">—</span>'}</td><td class="mono muted">${fmtMs(r.total_ms)}</td>
-      <td class="muted">${r.checks}</td><td>${r.ref_opened ? `<span class="warn small">${r.type === "review" ? "подглядывал" : "да"}</span>` : '<span class="faint">нет</span>'}</td>
+      <td class="muted">${r.checks}</td><td>${r.type === "drill" ? '<span class="faint">—</span>' : r.ref_opened ? `<span class="warn small">${r.type === "review" ? "подглядывал" : "да"}</span>` : '<span class="faint">нет</span>'}</td>
       <td class="jr-why">${r.reason ? esc(r.reason) : '<span class="faint">—</span>'}</td>
       <td style="text-align:right">${r.type === "attempt" && ["abandoned", "partial", "passed"].includes(r.status)
         ? `<button class="small ${r.status === "passed" ? "link" : ""}" data-review="${r.id}">Работа над ошибками</button>` : ""}</td></tr>`).join("")}
-    </tbody></table></div>` : emptyState({ icon: "files", title: "Записей нет", text: filter ? "По этому фильтру пусто." : "Сданные, брошенные попытки и работа над ошибками появятся здесь." })}`;
+    </tbody></table></div>` : emptyState({ icon: "files", title: "Записей нет", text: filter ? "По этому фильтру пусто." : "Сданные, брошенные попытки, работа над ошибками и расследования появятся здесь." })}`;
   $$("[data-f]", box).forEach(b => b.onclick = () => journalTable(box, opts, b.dataset.f));
   $$("tr[data-open]", box).forEach(tr => tr.onclick = e => { if (!e.target.closest("button")) location.hash = tr.dataset.open; });
   $$("[data-review]", box).forEach(b => b.onclick = e => { e.stopPropagation(); startReview(+b.dataset.review); });
@@ -479,7 +492,7 @@ async function journalTable(box, opts = {}, filter = "") {
 }
 
 async function viewJournal() {
-  view.innerHTML = '<div class="journal-page"><div class="page-head"><h1>Журнал</h1><div class="muted">Все попытки и работа над ошибками, новые сверху</div></div><div class="card jr-card" id="jr"></div></div>';
+  view.innerHTML = '<div class="journal-page"><div class="page-head"><h1>Журнал</h1><div class="muted">Все попытки, работа над ошибками и расследования, новые сверху</div></div><div class="card jr-card" id="jr"></div></div>';
   await journalTable($("#jr"));
 }
 
@@ -549,12 +562,13 @@ async function reportPage(a) {
     <div class="rp-tiles">
       <div class="card"><div class="muted">Время</div><div class="big-n">${fmtMs(a.total_ms)}</div>${dt != null && Math.abs(dt) > 1000 ? `<div class="${dt > 0 ? "ok" : "warn"} small">на ${fmtMs(Math.abs(dt))} ${dt > 0 ? "быстрее" : "дольше"} прошлой</div>` : ""}</div>
       <div class="card"><div class="muted">«Проверить»</div><div class="big-n">${a.checks} ${plural(a.checks, "раз", "раза", "раз")}</div></div>
-      <div class="card"><div class="muted">Эталон</div><div class="big-n">${a.ref_opened ? "открывал" : "не открывал"}</div><div class="faint small">${a.ref_opened ? "штраф за подсмотр" : "штрафа нет"}</div></div>
+      <div class="card"><div class="muted">Эталон</div><div class="big-n">${a.ref_opened ? "открывал" : "не открывал"}</div><div class="faint small">${a.ref_opened ? "штраф за подсмотр" : "штрафа нет"}${a.readme_opened?.length ? ` · README: ${a.readme_opened.map(k => README_LOCK[k].toLowerCase()).join(", ")}` : ""}</div></div>
       <div class="card"><div class="muted">Оценка по попыткам</div><div id="rp-h1"></div></div>
       <div class="card"><div class="muted">Время по попыткам</div><div id="rp-h2"></div></div>
     </div>
     ${(rep.warnings || []).length ? `<div class="card"><ul class="plain">${rep.warnings.slice(0, 5).map(x => `<li class="${x.level}">${esc(x.text)}</li>`).join("")}</ul>
       ${rep.warnings.length > 5 ? `<details><summary class="faint small">ещё ${rep.warnings.length - 5}</summary><ul class="plain">${rep.warnings.slice(5).map(x => `<li class="${x.level}">${esc(x.text)}</li>`).join("")}</ul></details>` : ""}</div>` : ""}
+    <div id="rp-story"></div>
     ${written.map((f, i) => `<div class="card rp-diff"><div class="rp-dh"><b>${esc(f)}</b><span class="muted small" id="rp-sum-${i}"></span><span class="grow"></span></div><div class="rp-dv" id="rp-d-${i}"></div></div>`).join("")}
     ${rep.judge && rep.judge !== "pending" && rep.judge.ok ? `<div class="card"><div class="row"><i class="t-dot fail"></i><b>${esc(rep.judge.comment)}</b></div>
       ${rep.judge.differences.length ? `<ul class="plain">${rep.judge.differences.map(d => `<li>${esc(d)}</li>`).join("")}</ul>` : ""}<div class="faint small">${esc(rep.judge.provider)} · ${esc(rep.judge.model)} · на оценку не влияет</div></div>`
@@ -567,6 +581,7 @@ async function reportPage(a) {
     const x = i => vals.length === 1 ? W / 2 : 8 + i * (W - 16) / (vals.length - 1);
     el.innerHTML = `<svg viewBox="0 0 ${W} ${H + 16}" class="spark"><path d="${vals.map((v, i) => `${i ? "L" : "M"}${x(i)},${y(v)}`).join("")}"/>${vals.map((v, i) => `<circle cx="${x(i)}" cy="${y(v)}" r="3"/><text x="${x(i)}" y="${H + 12}" text-anchor="middle">${fmt(v)}</text>`).join("")}</svg>`;
   };
+  checkStory($("#rp-story"), a).catch(() => {});
   spark($("#rp-h1"), hist.slice(-5).map(h => h.score ?? 0), v => v);
   spark($("#rp-h2"), hist.slice(-5).map(h => h.total_ms || 0), v => fmtMs(v));
   current = { dispose: () => { (current?._diffs || []).forEach(d => d.dispose?.()); } };
@@ -615,12 +630,12 @@ async function viewAttempt(id, sub) {
 
   const leftTabs = [
     { id: "desc", label: "Описание", render: el => { el.innerHTML = `<h2 class="ide-h">${esc(a.title)}</h2>
-      <div class="md">${a.description ? md(a.description) : '<p class="muted">описания нет</p>'}</div>
+      ${readonly ? `<div class="md">${a.description ? md(a.description) : '<p class="muted">описания нет</p>'}</div>` : lockedReadme(a)}
       <div class="label mt">Что пишешь и как</div>
       <div class="wlist">${a.files.filter(f => a.roles[f] !== "given").map(f => { const m = fileMode(f);
         return `<div class="wrow"><span class="fsq-l ${m ? `m-${m}` : ""}"></span><span class="mono wname">${esc(f)}</span><span class="grow"></span>${m ? `<span class="mi mi-${m === "library" ? "lib" : "scr"}" title="${MODE_TITLE[m]}">${ICON[MODE_ICON[m]]}</span>` : ""}</div>`; }).join("")}</div>
       ${a.files.some(f => a.roles[f] === "given") ? `<div class="faint small mt">даны готовыми: ${a.files.filter(f => a.roles[f] === "given").map(f => `<span class="mono">${esc(f)}</span>`).join(", ")}</div>` : ""}
-      <div class="faint small mt">v${a.version} · лимит ${a.timeout} с</div>`; } },
+      <div class="faint small mt">v${a.version} · лимит ${a.timeout} с</div>`; bindLockedReadme(el, a); } },
     ...(readonly ? [{ id: "report", label: a.report?.weights ? "Отчёт" : "Итог", render: el => a.report?.weights ? renderReport(el, a, na => { a = na; }) : renderAbandoned(el, a) }] : []),
     { id: "attempts", label: `Попытки${tries.length ? ` <span class="faint">${tries.length}</span>` : ""}`, html: true, render: async el => {
       const list = await api(`/api/tasks/${a.task_id}/attempts`);
@@ -649,7 +664,7 @@ async function viewAttempt(id, sub) {
     run: path => api(`${base}/run`, { method: "POST", json: { path } }).then(r => r.job),
     exec: code => api(`${base}/exec`, { method: "POST", json: { code } }).then(r => r.job),
     stop: () => api(`${base}/stop`, { method: "POST" }),
-    check: () => api(`${base}/check`, { method: "POST" }).then(r => { a.checks = r.checks; updateChecks(); return r.job; }),
+    check: () => api(`${base}/check`, { method: "POST", json: { total_ms: Math.round(totalMs()) } }).then(r => { a.checks = r.checks; updateChecks(); return r.job; }),
     bindData: ide => bindDataPrompt(a.task_id, ide),
     buttons: (el, ide, sub, menu) => {
       el.innerHTML = `<span class="timer" id="timer" title="время попытки">${ICON.clock}${fmtMs(totalMs())}</span>
@@ -673,7 +688,7 @@ async function viewAttempt(id, sub) {
         await ide.save(p);
       };
       $("#abandon", menu).onclick = async () => {
-        if (!confirm("Сбросить попытку? Она сохранится в истории как брошенная (со всем кодом), в повторениях — как «забыл».")) return;
+        if (!confirm("Сбросить попытку? Она сохранится в истории как брошенная (со всем кодом), в повторениях — как «забыл». Если ты ничего не менял и не проверял, расписание не сдвинется.")) return;
         await finishAs("abandon");
         viewAttemptAgain();
       };
@@ -717,8 +732,8 @@ async function viewAttempt(id, sub) {
     window.addEventListener("beforeunload", onBeforeUnload);
     ide.leaveGuard = () => {
       if (ended) return true;
-      if (!confirm("Уйти без сдачи? Попытка сохранится как брошенная (с кодом и временем).")) return false;
-      finishAs();
+      if (!confirm("Уйти без сдачи? Попытка сохранится как брошенная (с кодом и временем), в повторениях — как «забыл». Если ты ничего не менял и не проверял, расписание не сдвинется.")) return false;
+      ide.leaving = finishAs().catch(e => toast(e.message, true));
       return true;
     };
   }
@@ -737,7 +752,7 @@ function renderAbandoned(el, a) {
   const ch = a.last_check;
   el.innerHTML = `<div class="row"><span class="badge err">брошена</span><span class="muted small">${fmtDate(a.finished_at)}</span></div>
     <p>Время: <b class="mono">${fmtMs(a.total_ms)}</b> · «Проверить»: ${a.checks}${a.ref_opened ? " · эталон открывал" : ""}</p>
-    <p class="muted small">В повторениях — как «забыл». Следующее повторение: <b>${a.due_at || "—"}</b>.</p>
+    <p class="muted small">${a.grade == null ? "Код не менялся, проверок не было: на повторения не повлияла." : "В повторениях — как «забыл»."} Следующее повторение: <b>${a.due_at || "—"}</b>.</p>
     <p class="small">${ch ? `Последняя проверка: <b class="${ch.passed === ch.total && ch.total ? "ok" : "err"}">${ch.passed}/${ch.total}</b> тестов` : "Тесты в этой попытке не запускались."}
       ${a.last_output ? ` · последний запуск: <span class="mono">${esc(a.last_output.path)}</span>` : ""}</p>
     <p class="muted small">Код файлов — каким вы его оставили — во вкладках редактора: переключатель «мой код / эталон / diff».</p>
@@ -1148,6 +1163,7 @@ async function viewStats() {
     const line = (vals, cls) => { if (!vals.length) return ""; const W = 300, H = 70, mx = Math.max(...vals), mn = Math.min(...vals);
       const x = i => vals.length === 1 ? W / 2 : i * W / (vals.length - 1), y = v => H - 8 - (mx === mn ? .5 : (v - mn) / (mx - mn)) * (H - 16);
       return `<svg viewBox="0 0 ${W} ${H}" class="spark ${cls}" preserveAspectRatio="none"><path d="${vals.map((v, i) => `${i ? "L" : "M"}${x(i)},${y(v)}`).join("")}"/></svg>`; };
+    if (!$("#prog")) return;  // уже ушли со страницы
     $("#prog").innerHTML = list.length ? `<div class="row"><span class="muted">Оценка</span><span class="grow"></span><span class="faint small">от ${Math.min(...sc)} до ${Math.max(...sc)}</span></div>${line(sc, "")}
       <div class="row mt"><span class="muted">Время, мин</span><span class="grow"></span><span class="faint small">от ${Math.min(...tm)} до ${Math.max(...tm)} мин</span></div>${line(tm, "t")}
       <p class="faint small">${list.length} ${plural(list.length, "попытка", "попытки", "попыток")} · последняя справа</p>` : '<p class="muted">сданных попыток нет</p>';

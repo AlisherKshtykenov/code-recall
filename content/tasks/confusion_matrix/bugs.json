@@ -1,0 +1,34 @@
+{
+  "bugs": [
+    {
+      "id": "transposed",
+      "mode": "scratch",
+      "symptom": "Диагональ и сумма верные, но ложные тревоги и пропуски поменялись местами.",
+      "principle": "Строка матрицы — настоящий класс, столбец — предсказанный.",
+      "inputs": "Нужны ответы, где ошибок одного вида больше, чем другого. При равном числе матрица симметрична.",
+      "why": "Accuracy по такой матрице верная, а precision и recall меняются местами. На браке это значит, что пропуски выглядят как лишние проверки.",
+      "clue": "from solution import confusion_matrix\n\n\ndef test_clue():\n    cm = confusion_matrix([1, 1, 1, 0], [0, 0, 1, 0])\n    assert cm[1, 0] == 2 and cm[0, 1] == 0  # строка — настоящий класс\n",
+      "edits": [
+        {
+          "find": "np.add.at(cm, (rows, cols), weights[keep])",
+          "replace": "np.add.at(cm, (cols, rows), weights[keep])"
+        }
+      ]
+    },
+    {
+      "id": "broadcast",
+      "mode": "scratch",
+      "symptom": "С normalize=\"true\" строки не всегда дают в сумме 1.",
+      "principle": "Без keepdims numpy растягивает вектор по столбцам, а не по строкам.",
+      "inputs": "normalize=\"true\" и классы разного размера. При равных классах делители одинаковы, и ошибки не видно.",
+      "why": "Квадратная матрица и вектор той же длины складываются без ошибки формы. Делится каждый столбец вместо каждой строки, и доли тихо врут.",
+      "clue": "import numpy as np\n\nfrom solution import confusion_matrix\n\n\ndef test_clue():\n    cm = confusion_matrix([0, 1, 1, 1], [1, 0, 1, 1], normalize=\"true\")\n    assert np.allclose(cm.sum(axis=1), 1)\n",
+      "edits": [
+        {
+          "find": "cm.sum(axis=1, keepdims=True)",
+          "replace": "cm.sum(axis=1)"
+        }
+      ]
+    }
+  ]
+}

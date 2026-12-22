@@ -13,7 +13,7 @@ import shutil
 from datetime import datetime
 
 from . import bricks, llm, review, runner, semantic, taskfs
-from .db import Attempt, BrickEvent, SessionLocal, Task, TaskVersion, get_setting
+from .db import Attempt, BrickEvent, CheckRun, SessionLocal, Task, TaskVersion, get_setting
 
 SCORE_DEFAULTS = {"free_checks": 2, "check_penalty": 3, "check_penalty_max": 15,
                   "ref_penalty": 30, "time_penalty": 10, "slower_pct": 20, "llm_judge": 0}
@@ -179,12 +179,61 @@ def run_tests(task: Task, version: TaskVersion, code: dict, python: str, job, as
             "fatal": fatal, "timeout": timeout, "ms": ms, "mode": mode, "checked_at": datetime.now().isoformat(timespec="seconds")}
 
 
-def run_check(attempt_id: int, job) -> dict:
-    """«Проверить» / «Сдать»: тесты на файлах попытки."""
+def open_run(db, a: Attempt, kind: str) -> CheckRun:
+    """Запись о проверке с кодом на момент нажатия. Код хранится, только если менялся с прошлой проверки."""
+    last = next((r.files for r in reversed(a.check_runs) if r.files), None)
+    r = CheckRun(attempt_id=a.id, kind=kind, total_ms=a.total_ms or 0, files="" if a.files == last else a.files)
+    db.add(r)
+    db.commit()
+    return r
+
+
+def close_run(run_id: int, result: dict, stopped: bool = False):
+    """Итог проверки. «Не запустилось» и «упали тесты» — разные вещи: по первому нельзя судить, что человек помнит."""
+    tests = result.get("tests", [])
+    counted = [t for t in tests if t["status"] not in ("broken", "skip")]
+    failed = [t for t in counted if t["status"] != "pass"]
+    status = "stopped" if stopped else "timeout" if result.get("timeout") else "fatal" if result.get("fatal") or not counted \
+        or all(t["message"].startswith(("тесты не запустились", "тест не выполнился")) for t in failed) and len(failed) == len(counted) else "ok"
+    note = result.get("fatal") or (failed[0]["message"] if status == "fatal" and failed else "")
+    with SessionLocal() as db:
+        r = db.get(CheckRun, run_id)
+        if r is None:
+            return
+        r.status, r.passed, r.total, r.note = status, len(counted) - len(failed), len(counted), note[:300]
+        r.failed = json.dumps([{"id": t["id"], "name": t["name"], "brick": t.get("brick"), "message": (t["message"] or t["status"])[:200]}
+                               for t in failed[:60]] if status == "ok" else [], ensure_ascii=False)
+        db.commit()
+
+
+def check_story(a: Attempt) -> list[dict]:
+    """История проверок попытки: что упало, что починилось с прошлой, что изменилось в коде."""
+    out, code, prev = [], None, None
+    for i, r in enumerate(a.check_runs):
+        now = json.loads(r.files) if r.files else code
+        diff = {}
+        if code is not None and now != code:
+            diff = {f: unified_plain(code.get(f, ""), now.get(f, ""), f) for f in sorted({*code, *now}) if code.get(f, "") != now.get(f, "")}
+        failed = json.loads(r.failed or "[]")
+        ids = {t["id"] for t in failed}
+        out.append({"n": i + 1, "kind": r.kind, "status": r.status, "passed": r.passed, "total": r.total, "note": r.note or "",
+                    "failed": failed, "fixed": [t["name"] for t in prev if t["id"] not in ids] if prev is not None and r.status == "ok" else [],
+                    "ms": r.total_ms or 0, "diff": diff})
+        code = now
+        if r.status == "ok":
+            prev = failed
+    return out
+
+
+def unified_plain(a: str, b: str, name: str) -> str:
+    return "".join(difflib.unified_diff(a.splitlines(True), b.splitlines(True), f"было/{name}", f"стало/{name}", n=2))
+
+
+def run_check(attempt_id: int, job, code: dict) -> dict:
+    """«Проверить» / «Сдать»: тесты на снимке кода code — том самом, что записан в CheckRun."""
     with SessionLocal() as db:
         a = db.get(Attempt, attempt_id)
         task, version = a.task, db.get(TaskVersion, a.version_id)
-        code = json.loads(a.files)
         assembly = json.loads(a.assembly or "{}")
         mode = a.mode or "scratch"
         python = taskfs.resolve_python(task.python)
@@ -215,7 +264,9 @@ def score_attempt(db, a: Attempt, result: dict) -> dict:
     w = score_settings(db)
     prev = previous(db, a)
     parts, reasons = [], []
-    base = None if result.get("fatal") or not result.get("total") else 100 * result["passed"] / result["total"]
+    # зависший код — это не «нет результата»: тесты не прошли, задача должна вернуться на повтор
+    lost = result.get("fatal") and not result.get("timeout")
+    base = None if lost or not result.get("total") else 100 * result["passed"] / result["total"]
     score, grade = base, None
     if base is not None:
         parts.append(f"тесты {result['passed']}/{result['total']} → {base:.0f}")

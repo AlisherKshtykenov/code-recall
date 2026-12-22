@@ -1,0 +1,34 @@
+{
+  "bugs": [
+    {
+      "id": "no-class-count",
+      "mode": "scratch",
+      "symptom": "Редкий класс весит больше частого, как и нужно, но даже при равных классах веса не равны 1.",
+      "principle": "Сбалансированные веса нормируют на число классов, чтобы средний вес объекта остался равен 1.",
+      "inputs": "Проверь самый простой случай: классы равного размера.",
+      "why": "Лишний множитель — это скрытый lr: потеря вырастет в число классов раз, и обучение поедет с другой скоростью.",
+      "clue": "import numpy as np\n\nfrom solution import compute_class_weight\n\n\ndef test_clue():\n    w = compute_class_weight(\"balanced\", classes=[0, 1], y=[0, 0, 1, 1])\n    assert np.allclose(w, 1)\n",
+      "edits": [
+        {
+          "find": "return w.sum() / (len(classes) * counts)",
+          "replace": "return w.sum() / counts"
+        }
+      ]
+    },
+    {
+      "id": "sample-weight",
+      "mode": "scratch",
+      "symptom": "Без sample_weight всё верно, с ним веса классов другие.",
+      "principle": "Размер класса при весах объектов — это сумма весов, а не число строк.",
+      "inputs": "Нужен sample_weight, в котором объекты одного класса весят по-разному или больше других.",
+      "why": "Числитель веса учитывает, а знаменатель нет. Формула смешивает две разные единицы, и ошибка видна, только если передать веса.",
+      "clue": "import numpy as np\n\nfrom solution import compute_class_weight\n\n\ndef test_clue():\n    w = compute_class_weight(\"balanced\", classes=[0, 1], y=[0, 1], sample_weight=[1, 3])\n    assert np.allclose(w, [4 / (2 * 1), 4 / (2 * 3)])\n",
+      "edits": [
+        {
+          "find": "counts[index[label]] += weight",
+          "replace": "counts[index[label]] += 1"
+        }
+      ]
+    }
+  ]
+}
