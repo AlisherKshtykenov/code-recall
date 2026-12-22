@@ -142,7 +142,7 @@ async function viewToday() {
   const listHtml = items => `<ol class="s-list">${items.slice(0, 7).map(item).join("")}</ol>${items.length > 7 ? `<details class="s-more"><summary>и ещё ${items.length - 7}</summary><ol class="s-list">${items.slice(7).map((r, i) => item(r, i + 7)).join("")}</ol></details>` : ""}`;
   const known = p.items.reduce((sum, r) => sum + (r.median_ms || 0), 0), mins = Math.round(known / 60000), dark = p.items.filter(r => !r.median_ms).length;
   const seg = `<div class="row s-pick"><span class="muted small" id="s-pick-l">Сколько есть времени</span><div class="seg" role="group" aria-labelledby="s-pick-l">${MINUTES.map(([m, n]) => `<button data-min="${m}" class="${m === s.minutes ? "sel" : ""}" aria-pressed="${m === s.minutes}">${n}</button>`).join("")}</div></div>`;
-  const longRow = p.long.length && !cur ? `<div class="s-long">${p.long.map(r => `<div><span>${p.over ? "ещё длиннее" : "не влезает"}: <b class="mono">${esc(r.name)}</b> <span class="muted">· ${MODE_NAME[r.mode]}, ${minText(r.median_ms)}</span></span><button class="small" data-go="${r.id}" data-mode="${r.mode}">Начать её</button></div>`).join("")}</div>` : "";
+  const longRow = p.long.length && !cur ? `<div class="s-long">${p.long.map(r => `<div><span>${p.over ? "ещё длиннее" : "не влезает"}: <b class="mono">${esc(r.name)}</b> <span class="muted">· ${MODE_NAME[r.mode]}, ${minText(r.median_ms)}</span></span><button class="small" data-go="${r.id}" data-mode="${r.mode}">Начать</button></div>`).join("")}</div>` : "";
   const upload = `<button class="primary" id="t-upload">${ICON.upload}Загрузить папки</button><a class="btn" href="#/builder">${ICON.plus}Новая задача</a>`;
   let main;
   if (cur) {

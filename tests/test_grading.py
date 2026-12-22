@@ -70,6 +70,14 @@ def test_hollow_tests_do_not_move_schedule(api, db, extra, code):
     api("DELETE", f"/tasks/{tid}")
 
 
+def test_reference_without_functions_is_not_hollow(api):
+    """Решение библиотекой бывает одной строкой: опустошать нечего, и сам эталон за пустышку не считается."""
+    tid = api.upload("t_alias", files(ref="total = sum\n"))
+    a = solve(api, tid, "total = sum\n")
+    assert a["summary"]["kind"] == "solved" and a["grade_name"] == "нормально"
+    api("DELETE", f"/tasks/{tid}")
+
+
 def test_broken_reference_is_named(api):
     tid = api.upload("t_broken", files(ref=BAD))
     a = solve(api, tid)

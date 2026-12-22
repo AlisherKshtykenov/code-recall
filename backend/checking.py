@@ -237,7 +237,7 @@ def unified_plain(a: str, b: str, name: str) -> str:
 
 def hollow_code(files: dict, roles: dict, mode: str) -> list[dict]:
     """Код без решения: заготовка как есть и эталон, у которого вместо тел функций pass."""
-    stub = {}
+    stub, emptied = {}, False
     for name, text in taskfs.reference_files(files, mode).items():
         if roles.get(name) == "given":
             stub[name] = text
@@ -245,9 +245,10 @@ def hollow_code(files: dict, roles: dict, mode: str) -> list[dict]:
         tree = ast.parse(text)
         for n in ast.walk(tree):
             if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                n.body = [ast.Pass()]
+                n.body, emptied = [ast.Pass()], True
         stub[name] = ast.unparse(tree)
-    return [taskfs.attempt_start_files(files, roles, mode), stub]
+    start = taskfs.attempt_start_files(files, roles, mode)
+    return [start, stub] if emptied else [start]  # эталон без функций (SGD = torch.optim.SGD) пустым не сделать
 
 
 def hollow_files(name: str, tid: int, files: dict, roles: dict, python: str, timeout: int, mode: str, ref: dict | None = None) -> bool:
