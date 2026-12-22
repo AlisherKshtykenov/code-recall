@@ -67,6 +67,8 @@ def _replay_mode(db, task: Task, mode: str):
     due = datetime.combine((last + timedelta(days=days)).date(), datetime.min.time())
     if getattr(rows[-1], "brick_failed", False):  # кирпичик упал внутри составной задачи — повторить его сегодня
         due = datetime.combine(last.date(), datetime.min.time())
+    if rows[-1].grade == 1 and getattr(rows[-1], "rule", 1) == 2:  # не далось — завтра же, какой бы долгой ни была история
+        due = min(due, datetime.combine((last + timedelta(days=1)).date(), datetime.min.time()))
     after = [s for s in sessions if s.finished_at > last]
     if after:  # последнее событие — работа над ошибками: её итог задаёт дату повтора
         day = after[-1].finished_at.date() + timedelta(days=1 if after[-1].status == "passed" else 0)
@@ -159,12 +161,14 @@ def weak_bricks(db, t: Task, by_name: dict, today) -> list[str]:
 
 def _reason(db, t: Task, mode: str, last, today) -> str:
     """Почему эта пара (задача, режим) сегодня в списке."""
+    from . import taskfs
     ago = (today - last.finished_at.date()).days
     lastrev = max((rv for at in t.attempts if (at.mode or "scratch") == mode for rv in at.reviews if rv.status in ("passed", "failed")),
                   key=lambda r: r.finished_at, default=None)
     if last.status == "brick":
         parent = db.get(Task, last.event.parent_task_id)
-        return (f"{t.title}: ошибка в задаче «{parent.title if parent else '?'}»" + (f" — {last.event.note}" if last.event.note else "")
+        note = (last.event.note or "").split("; ")[0]
+        return (f"{t.title}: ошибка в задаче «{parent.title if parent else '?'}»" + (f" — {taskfs.cut(note, 90)}" if note else "")
                 if not last.event.passed else f"написан в задаче «{parent.title if parent else '?'}» — тесты прошли")
     if lastrev and lastrev.finished_at > last.finished_at:
         return ("работа над ошибками пройдена — закрепляем на следующий день" if lastrev.status == "passed"

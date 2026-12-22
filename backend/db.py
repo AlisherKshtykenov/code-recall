@@ -173,6 +173,7 @@ class Attempt(Base):
     touched_at = Column(DateTime, nullable=True)  # последняя активность (правка, запуск, таймер)
     assembly = Column(Text, default="{}")  # JSON {имя зависимости: {source: self_library|self_scratch|ref|last, impl}} — сборка
     mode = Column(String, default="scratch")  # library — через библиотеку, scratch — с нуля (старые попытки — scratch)
+    rule = Column(Integer, default=1)  # по какому правилу поставлен уровень: 1 — по доле тестов, 2 — верен код или нет (checking.memory_grade)
 
     task = relationship("Task", back_populates="attempts")
     reviews = relationship("ReviewSession", back_populates="attempt", order_by="ReviewSession.started_at",
@@ -347,17 +348,19 @@ def forget_task(db, task_id: int):
     """Следы удаляемой задачи в таблицах без каскада. SQLite отдаёт освободившийся id следующей новой задаче,
     и та унаследовала бы чужое расписание."""
     db.query(Schedule).filter_by(task_id=task_id).delete()
-    db.query(BrickEvent).filter_by(task_id=task_id).delete()
+    for table in (BrickEvent, Drill, Transfer):
+        db.query(table).filter_by(task_id=task_id).delete()
     # повторы чужих кирпичиков, написанных внутри этой задачи, — их собственная история: остаются без ссылки на неё
     db.query(BrickEvent).filter_by(parent_task_id=task_id).update({"parent_task_id": 0, "attempt_id": 0})
 
 
 def drop_orphans():
-    """Строки задач, удалённых до появления forget_task."""
+    """Строки удалённых задач: до появления forget_task или в прежней версии программы, которая новых таблиц не знает."""
     with SessionLocal() as db:
         alive = {i for (i,) in db.query(Task.id)}
         for (i,) in {*db.query(Schedule.task_id).distinct(), *db.query(BrickEvent.task_id).distinct(),
-                     *db.query(BrickEvent.parent_task_id).distinct()}:
+                     *db.query(BrickEvent.parent_task_id).distinct(), *db.query(Drill.task_id).distinct(),
+                     *db.query(Transfer.task_id).distinct()}:
             if i and i not in alive:
                 forget_task(db, i)
         db.commit()

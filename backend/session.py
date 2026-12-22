@@ -54,6 +54,13 @@ def by_risk(rows: list[dict], now) -> list[dict]:
     return out
 
 
+def one_more(rows: list[dict], new: list[dict], now) -> list[dict]:
+    """«Ещё одну»: занятие уже пройдено, поэтому самая короткая из тех, у которых не ждут повтора свои кирпичики."""
+    waiting = {r["id"] for r in rows}
+    ready = [r for r in by_risk(rows, now) if not waiting & (set(r.get("needs", ())) - {r["id"]})]
+    return sorted(ready, key=lambda r: r.get("median_ms") or float("inf"))[:1] or easiest(new)[:1]
+
+
 def easiest(new: list[dict]) -> list[dict]:
     """Новые задачи от простых к сложным: кирпичик, блок, стена; внутри — по сложности."""
     return sorted(new, key=lambda r: (LEVEL_RANK.get(r.get("level"), 0), r.get("difficulty") or 3))
@@ -172,7 +179,7 @@ def _state(db, item: dict, start: datetime) -> dict:
     live = [a for a in tries if a.status in ("active", "checking")]
     if done or forgot:
         a = max(done or forgot, key=lambda x: x.finished_at)
-        out["state"] = "done" if done else "failed"
+        out["state"] = "done" if done and a.grade != 1 else "failed"
     elif live:
         a = live[-1]
         out["state"] = a.status
@@ -193,7 +200,7 @@ def _current(db) -> dict | None:
     items = [_state(db, x, start) for x in s["items"]]
     todo = [x for x in items if x["state"] in ("todo", "active")]
     return {"started_at": s["started_at"], "minutes": s.get("minutes", DEFAULT_MINUTES), "finished": bool(s.get("finished_at")),
-            "items": items, "done": len([x for x in items if x["state"] not in ("todo", "active", "checking")]), "todo": len(todo),
+            "items": items, "done": len([x for x in items if x["state"] in ("done", "failed")]), "todo": len(todo),
             "left_ms": sum(max(x["median_ms"] - x["total_ms"], 0) for x in todo if x.get("median_ms")),
             "left_unknown": sum(not x.get("median_ms") for x in todo)}
 
@@ -205,7 +212,9 @@ def _overview(db, minutes: int | None = None, with_plan: bool = True) -> dict:
         rows, new = candidates(db)
         midnight = datetime.combine(datetime.now().date(), datetime.min.time())
         sent = db.query(Attempt).filter(Attempt.status == "submitted")
-        out.update(plan=public_plan(plan(rows, minutes, new)), tasks=db.query(Task).count(), ever=sent.count() > 0,
+        taken = {(x["id"], x["mode"]) for x in out["current"]["items"]} if out["current"] else set()
+        free = [[r for r in part if (r["id"], r["mode"]) not in taken] for part in (rows, new)]
+        out.update(plan=public_plan(plan(rows, minutes, new)), more=short(one_more(*free, datetime.now())), tasks=db.query(Task).count(), ever=sent.count() > 0,
                    done_today=sent.filter(Attempt.finished_at >= midnight).count())
     return out
 
@@ -238,7 +247,7 @@ def start_session(body: SessionIn | None = None, db=Depends(get_db)):
     s, cur = _saved(db), _current(db)
     if body.more and s:
         rows, new = candidates(db, {(x["id"], x["mode"]) for x in s["items"]})
-        picked = (by_risk(rows, now) or easiest(new))[:1]
+        picked = one_more(rows, new, now)
         s["finished_at"] = None
     elif cur and not cur["finished"] and cur["todo"]:
         return _overview(db)

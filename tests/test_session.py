@@ -160,7 +160,7 @@ def test_session_survives_deleted_task(api, task, db):
     begin(db, task)
     api("DELETE", f"/tasks/{task}")
     cur = api("GET", "/session?plan=false")["current"]
-    assert [x["state"] for x in cur["items"]] == ["gone"] and cur["todo"] == 0
+    assert [x["state"] for x in cur["items"]] == ["gone"] and (cur["todo"], cur["done"]) == (0, 0)
     api("POST", "/session/finish")
 
 
@@ -195,3 +195,19 @@ def test_session_preview_describes_due_task(api, task, db):
     p = api("GET", "/session?minutes=0")["plan"]
     mine = next(r for r in p["items"] if r["id"] == task)
     assert mine["why"] == "прошлый раз «забыл», 9 дн. назад" and not mine["is_new"]
+
+
+def test_wrong_code_is_not_done(api, task, db):
+    begin(db, task)
+    aid = api.attempt(task)
+    api.write(aid, BAD)
+    api.submit(aid)
+    assert states(api) == ["failed"]
+
+
+def test_one_more_is_the_shortest_ready():
+    rows = [row(1, 30), row(2, 4, needs={3}), row(3, 6), row(4, None)]
+    now = datetime.now()
+    assert ids(session.one_more(rows, [], now)) == [3]  # короче всех 2, но сначала её кирпичик 3
+    assert ids(session.one_more([], [row(9, level="wall"), row(8, level="brick")], now)) == [8]
+    assert session.one_more([], [], now) == []

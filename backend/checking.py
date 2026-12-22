@@ -297,10 +297,32 @@ def run_check(attempt_id: int, job, code: dict, final: bool = False) -> dict:
         mode = a.mode or "scratch"
         python = taskfs.resolve_python(task.python)
     res = run_tests(task, version, code, python, job, assembly, mode)
-    if final and res.get("total") and res["passed"] == res["total"]:  # всё прошло: а поймали бы эти тесты пустой ответ?
-        with SessionLocal() as db:  # версия перечитывается: в ней уже лежит свежий прогон эталона
+    if not final:
+        return res
+    own = own_tests(res)  # всё прошло: а поймали бы эти тесты пустой ответ?
+    with SessionLocal() as db:  # версия перечитывается: в ней уже лежит свежий прогон эталона
+        if own and all(t["status"] == "pass" for t in own):
             res["hollow"] = hollow(task, db.get(TaskVersion, version.id), python, mode)
+        for b in res.get("bricks") or []:
+            if b.get("task_id") and b["total"] and b["passed"] == b["total"]:
+                bt = db.get(Task, b["task_id"])
+                b["hollow"] = hollow(bt, bt.current, python, b["mode"])
     return res
+
+
+def own_tests(result: dict) -> list[dict]:
+    """Учтённые тесты самой задачи: без сломанных на эталоне и без тестов кирпичиков."""
+    return [t for t in result.get("tests", []) if t["status"] not in ("broken", "skip") and not t.get("brick")]
+
+
+def bad_bricks(result: dict) -> list[dict]:
+    return [b for b in result.get("bricks") or [] if b["passed"] < b["total"]]
+
+
+def no_verdict(result: dict) -> bool:
+    """Прогон ничего не говорит о коде: судить не по чему, прогон остановил человек или в окружении нет pytest.
+    Код, который сам оборвал прогон (бесконечный цикл, os._exit), сюда не относится: он не верен."""
+    return not own_tests(result) or bool(result.get("stopped")) or "нет pytest" in (result.get("fatal") or "")
 
 
 # ---------- оценка и отчёт ----------
@@ -332,15 +354,15 @@ def memory_grade(a: Attempt, result: dict, w: dict) -> tuple[int | None, str]:
     с усилием», а код с дефектом на краях проходит и 85 тестов из 86. «Легко» ставит только человек."""
     if result.get("hollow"):
         return None, "тесты проходит и пустая функция, по ним нельзя судить: расписание не сдвинулось"
-    counted = [t for t in result.get("tests", []) if t["status"] not in ("broken", "skip")]
-    own = [t for t in counted if not t.get("brick")] or counted  # упавший кирпичик получает свой повтор отдельно
-    if result.get("timeout") or any(t["status"] != "pass" for t in own):
+    if result.get("timeout") or any(t["status"] != "pass" for t in own_tests(result)):
         return 1, "код пока не верен → забыл"
     if a.ref_opened:
         return 1, "верно, но с открытым эталоном → забыл"
     red = red_checks(a)
     if red > w["free_checks"]:
         return 2, f"верно, но до этого {red} проверок с ошибкой (без последствий {w['free_checks']}) → трудно"
+    if bad := bad_bricks(result):  # упавший кирпичик получает свой повтор отдельно
+        return 3, f"код самой задачи верен → нормально; отдельно вернётся {'кирпичик' if len(bad) == 1 else 'кирпичики'} {', '.join(b['name'] for b in bad)}"
     return 3, "код верен → нормально"
 
 
@@ -350,8 +372,7 @@ def score_attempt(db, a: Attempt, result: dict) -> dict:
     prev = previous(db, a)
     parts, reasons = [], []
     # зависший код — это не «нет результата»: тесты не прошли, задача должна вернуться на повтор
-    lost = result.get("fatal") and not result.get("timeout")
-    base = None if lost or not result.get("total") else 100 * result["passed"] / result["total"]
+    base = None if no_verdict(result) else 100 * result["passed"] / result["total"]
     score, grade = base, None
     if base is not None:
         parts.append(f"тесты {result['passed']}/{result['total']} → {base:.0f}")
@@ -418,9 +439,18 @@ def not_started(t: dict) -> bool:
     return (t.get("message") or "").startswith(("тесты не запустились", "тест не выполнился"))
 
 
-def summary(a: Attempt) -> dict | None:
-    """Главное о сданной попытке: чем кончилось, какие проверки упали (варианты одного теста — вместе), было ли так раньше.
-    Считается на лету по сохранённому отчёту, поэтому есть и у старых попыток."""
+def broken_text(tests: list[dict]) -> str:
+    """Сколько тестов упало на самом эталоне и чем первый из них. Пусто — таких нет."""
+    broken = [t for t in tests if t["status"] == "broken"]
+    if not broken:
+        return ""
+    why = first_line(broken[0]).split("падает на эталоне: ")[-1]
+    return f"{len(broken)} из {len(tests)} тестов падают на самом эталоне: {taskfs.cut(why, 140)}"
+
+
+def summary(a: Attempt, again: bool = True) -> dict | None:
+    """Главное о сданной попытке: чем кончилось, какие проверки упали (варианты одного теста — вместе), было ли так раньше
+    (again; для списков лишнее). Считается на лету по сохранённому отчёту, поэтому есть и у старых попыток."""
     if a.status != "submitted" or not a.report:
         return None
     rep = json.loads(a.report)
@@ -435,23 +465,37 @@ def summary(a: Attempt) -> dict | None:
     if res.get("timeout"):
         kind, text = "timeout", "Код не уложился в лимит времени: похоже на бесконечный цикл."
     elif not tests:
-        kind, text = "no_result", f"Тесты не дали результата: {res.get('fatal') or 'причина неизвестна'}"
+        why = broken_text(res.get("tests", []))
+        kind, text = "no_result", f"{why}. Судить не по чему: нужно чинить задачу, а не твой код." if why else \
+            f"Тесты не дали результата: {res.get('fatal') or 'причина неизвестна'}"
+    elif res.get("stopped"):
+        kind, text = "no_result", "Прогон остановлен, результата нет."
     elif failed and len(failed) == len(tests) and all(map(not_started, failed)):
         kind, text = "not_run", first_line(failed[0]).replace("тесты не запустились", "Код не запустился").replace("тест не выполнился", "Код не запустился")
+        if "pytest не выдал отчёт" in text:
+            text = "Прогон оборвался на полпути: код завершил процесс (exit) или уронил интерпретатор."
+    elif failed and all(t.get("brick") for t in failed) and any(not t.get("brick") for t in tests):
+        names = sorted({t["brick"] for t in failed})
+        n = sum(t.get("brick") in names for t in tests)
+        kind, text = "defect", (f"Сама задача решена верно, дефект в {'кирпичике' if len(names) == 1 else 'кирпичиках'} {', '.join(names)}: "
+                                f"не прошло {len(failed)} из {n} {'его' if len(names) == 1 else 'их'} тестов.")
     elif failed:
         kind, text = "defect", f"В коде дефект: не прошло {len(failed)} из {len(tests)}."
     elif res.get("hollow"):
-        kind, text = "vacuous", "Тесты проходят, но их проходит и пустая функция. Допиши в задачу проверку, которая ловит неверный ответ."
+        why = broken_text(res.get("tests", []))
+        kind, text = "vacuous", (f"{why}. Оставшиеся проходит и пустая функция." if why else
+                                 "Тесты проходят, но их проходит и пустая функция. Допиши в задачу проверку, которая ловит неверный ответ.")
     else:
         kind, text = "solved", "Код верен: прошли все тесты."
     ids, same = {t["id"] for t in failed}, None
-    if kind == "defect":  # тот же набор упавших тестов — это факт, а не доказательство той же ошибки
+    if again and kind == "defect":  # тот же набор упавших тестов — это факт, а не доказательство той же ошибки
         same = max((x for x in a.task.attempts if x.status == "submitted" and x.version_id == a.version_id and x.finished_at
                     and x.finished_at.date() < a.finished_at.date() and (x.mode or "scratch") == (a.mode or "scratch") and failed_ids(x) == ids),
                    key=lambda x: x.finished_at, default=None)
-    return {"kind": kind, "text": text, "groups": list(groups.values()), "red_checks": red_checks(a),
+    why = " · ".join(rep.get("reasons") or [])
+    return {"kind": kind, "text": text, "groups": list(groups.values()) if kind == "defect" else [], "red_checks": red_checks(a),
             "same_as": {"attempt_id": same.id, "date": same.finished_at.date().isoformat()} if same else None,
-            "grade_why": " · ".join(rep.get("reasons") or [])}
+            "grade_why": why if not why or rep.get("rule") == 2 else f"{why} (по прежнему правилу)"}
 
 
 def finish_submit(attempt_id: int, result: dict):
@@ -483,7 +527,7 @@ def finish_submit(attempt_id: int, result: dict):
         a.score, a.grade_auto = sc["score"], sc["grade"]
         if not a.grade_manual:
             a.grade = sc["grade"]
-        a.status = "submitted"
+        a.status, a.rule = "submitted", 2
         a.report = json.dumps(report, ensure_ascii=False)
         review.replay(db, a.task)
         db.commit()
@@ -517,7 +561,7 @@ def brick_events(db, a: Attempt, result: dict, mine: dict):
         return
     for b in result.get("bricks") or []:
         n = nodes.get(b["name"])
-        if not n:
+        if not n or b.get("hollow"):  # тесты кирпичика проходит и пустая функция: о памяти они молчат
             continue
         ok = bool(b["total"]) and b["passed"] == b["total"]
         bad = [t for t in result.get("tests", []) if t.get("brick") == b["name"] and t["status"] in ("fail", "error")]

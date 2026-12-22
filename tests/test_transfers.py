@@ -94,6 +94,9 @@ def test_shortest_counterexample():
     ("def init():\n    return {'': 0}\ndef update(s, xs):\n    return {next(iter(s)) + ''.join(chr(x + 99) for x in xs): 0}\n"
      "def merge(a, b):\n    return {next(iter(a)) + next(iter(b)): 0}\ndef result(s):\n    k = next(iter(s))\n    return sum(ord(c) - 99 for c in k) / len(k)\n",
      "memory", "Ключ словаря"),
+    # данные в форме пустого массива
+    ("import numpy as np\ndef init():\n    return np.zeros((0,))\ndef update(s, xs):\n    return np.zeros((*s.shape, *[x + 9 for x in xs]))\n"
+     "def merge(a, b):\n    return a\ndef result(s):\n    d = s.shape[1:]\n    return (sum(d) - 9 * len(d)) / len(d)\n", "memory", "чисел"),
 ])
 def test_tricks_are_caught(code, kind, text):
     v = law(code)
@@ -148,7 +151,7 @@ def test_broken_condition_is_not_my_fault(api):
 
 
 @pytest.mark.parametrize("code, text", [
-    ("def init(:\n", "Синтаксическая"), (GOOD.replace("def merge", "def marge"), "нет функции merge"), ("import os\n" + GOOD, "Модуль os"),
+    ("def init(:\n", "Синтаксическая"), (GOOD.replace("def merge", "def marge"), "нет функции merge"), ("import os\n" + GOOD, "Модуль os здесь недоступен"),
     ("from solution import total\n" + GOOD, "недоступна"), (GOOD + "\nopen('x', 'w')\n", "убери open"), ("import math\nmath.seen = []\n" + GOOD, "math.seen"),
 ])
 def test_refused_before_the_run(api, task, code, text):
@@ -243,3 +246,13 @@ def test_old_base_gets_the_table_and_a_copy(tmp_path):
     assert con.execute("SELECT COUNT(*) FROM transfers").fetchone()[0] == 0 and con.execute("SELECT name FROM tasks").fetchall() == [("old",)]
     con.close()
     assert len(list((tmp_path / "backups" / "manual").glob("before-transfers-*.db"))) == 1
+
+
+def test_orphans_of_an_older_version_are_dropped(api, db):
+    """Прежняя версия программы новых таблиц не знает: удалит задачу, а её строки оставит. Журнал не должен на них падать."""
+    from backend.db import Drill, Transfer, drop_orphans
+    db.add_all([Transfer(task_id=10**6, version_id=1), Drill(task_id=10**6, version_id=1, bug_id="x")])
+    db.commit()
+    drop_orphans()
+    assert not db.query(Transfer).filter_by(task_id=10**6).count() and not db.query(Drill).filter_by(task_id=10**6).count()
+    api("GET", "/journal")

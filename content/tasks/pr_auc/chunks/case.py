@@ -10,6 +10,7 @@ def make(rng, n):
     if n < 100:
         grid = [i / 100 for i in rng.sample(range(0, 101, 1), min(n, 101))]
         score = [grid[rng.randrange(i + 1)] if rng.random() < 0.2 else grid[i] for i in range(n)]  # иногда точные повторы
+        score = [rng.choice([0.0, 1.0]) if rng.random() < 0.15 else s for s in score]  # края шкалы: там корзину теряют чаще всего
     else:
         score = [rng.betavariate(1 + skill * k, 2) for k in y]
     return np.array(y, dtype=int), np.array(score, dtype=float)

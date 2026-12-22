@@ -172,6 +172,10 @@ def default_roles(files: dict, meta: dict | None = None) -> dict:
     return {f: ("given" if given.get(f) == "given" else "write") for f in reference_names(files)}
 
 
+def cut(text: str, n: int) -> str:
+    return text if len(text) <= n else text[:n - 1].rstrip() + "…"
+
+
 def json_list(text) -> list:
     """Список из JSON-колонки: NULL, пустая строка или битый JSON -> []."""
     try:

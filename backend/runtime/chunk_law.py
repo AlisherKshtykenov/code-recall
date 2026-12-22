@@ -6,6 +6,7 @@
   law_config.json    {"limit": чисел в состоянии, "tol": допуск, "args": имена аргументов}
 Приговор уходит в law.json. Пункты идут от быстрых к долгим, внутри пункта — от коротких данных к длинным,
 найденный пример ужимается: человек видит самые короткие порции, на которых закон нарушен."""
+import ast
 import contextlib
 import json
 import random
@@ -27,7 +28,6 @@ SIZES = (1, 2, 3, 4, 5, 6, 8, 12, 20)
 CALL_LIMIT = 5  # секунд на один вызов: дольше бывает только бесконечный цикл
 LOAD_LIMIT = 30  # первый import torch на холодную долгий
 SOFT_LIMIT = 45  # секунд на весь закон: лучше сказать «медленно», чем быть убитым без объяснений
-KEY_CHARS = 32  # длина строкового ключа словаря
 DEPTH = 8
 
 
@@ -89,8 +89,8 @@ def clean(x, depth=0):
         out, total = (defaultdict(x.default_factory) if t is defaultdict else t()), 0
         for k, v in x.items():
             if type(k) is str:
-                if len(k) > KEY_CHARS:
-                    raise Fail("memory", f"Ключ словаря в состоянии длиннее {KEY_CHARS} символов: ключ — это имя, а не место для данных.")
+                if k not in NAMES:
+                    raise Fail("memory", f"Ключ словаря в состоянии собран на ходу: {k[:20]!r}. Строковый ключ — это имя, он должен стоять в коде как есть.")
             else:
                 k, n = clean(k, depth + 1)
                 total += n
@@ -102,10 +102,10 @@ def clean(x, depth=0):
             raise Fail("memory", f"Массив типа {x.dtype} в состоянии хранить нельзя: нужны обычные числа до 64 бит.")
         a = np.array(x, dtype=np.dtype(x.dtype.str), subok=False)
         n = int(a.size) * (2 if a.dtype.kind == "c" else 1)
-        return (a if isinstance(x, np.ndarray) else a[()]), n or int(depth > 0)
+        return (a if isinstance(x, np.ndarray) else a[()]), max(n, a.ndim)  # форма пустого массива — тоже числа
     if is_tensor(x):
         n = x.numel() * (2 if x.is_complex() else 1)
-        return x.detach().cpu().clone(), n or int(depth > 0)
+        return x.detach().cpu().clone(), max(n, x.ndim)
     what = "строка" if t in (str, bytes, bytearray) else t.__name__
     raise Fail("memory", f"В состоянии лежит {what}. Можно числа, bool, None, списки, кортежи, словари, массивы numpy и torch.")
 
@@ -481,7 +481,7 @@ class Law:
 
 STAGES = (("whole", "whole"), ("split", "split"), ("empty", "empty"), ("merge", "merge"), ("empty", "merge_empty"), ("memory", "big"))
 DEADLINE = [float("inf")]
-SOURCE, COMPILED = "", None
+SOURCE, COMPILED, NAMES = "", None, set()
 
 
 def say(**kw):
@@ -491,10 +491,12 @@ def say(**kw):
 
 
 def judge() -> dict:
-    global SOURCE, COMPILED
+    global SOURCE, COMPILED, NAMES
     conf = json.loads(Path("law_config.json").read_text(encoding="utf-8"))
     SOURCE = Path(CODE).read_text(encoding="utf-8")
     COMPILED = compile(SOURCE, CODE, "exec")
+    tree = ast.parse(SOURCE)  # строки из самого кода; d.update(n=1) и dict(n=1) — тоже имена ключей
+    NAMES = {n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)} | {n.arg for n in ast.walk(tree) if isinstance(n, ast.keyword)}
     law, passed = None, []
     try:
         law = Law(Law.broken(Reference), conf["limit"], conf["tol"], conf["args"])

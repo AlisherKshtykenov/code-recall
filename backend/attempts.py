@@ -129,7 +129,16 @@ def journal_row(a: Attempt) -> dict:
             "mode": a.mode or "scratch", "mode_name": taskfs.MODE_NAME[a.mode or "scratch"],
             "total_ms": a.total_ms, "score": a.score, "grade": review.GRADES.get(a.grade),
             "grade_manual": bool(a.grade_manual), "checks": a.checks, "ref_opened": bool(a.ref_opened),
-            "reviews": [review_short(r) for r in a.reviews]}
+            "reviews": [review_short(r) for r in a.reviews], "reason": failure(a) if o == "partial" else ""}
+
+
+def failure(a: Attempt) -> str:
+    """Чем кончилась неудачная сдача — одной строкой для журнала."""
+    s = checking.summary(a, again=False)
+    if s is None:
+        return ""
+    more = len(s["groups"]) - 1
+    return taskfs.cut(s["text"], 160) if more < 0 else f"упало: {s['groups'][0]['name']}" + (f" и ещё {more}" if more else "")
 
 
 def touch(a: Attempt):
@@ -394,6 +403,8 @@ def _check_job(db, a: Attempt, final: bool) -> str:
         except Exception as e:
             job.note(f"проверка упала: {e}\n")
             res = {"fatal": f"проверка упала: {e}", "tests": [], "passed": 0, "total": 0, "broken": 0}
+        if job.stopped:
+            res["stopped"] = True
         checking.close_run(run_id, res, job.stopped)
         with SessionLocal() as db:  # последний результат тестов — виден и у брошенной попытки
             a = db.get(Attempt, aid)
@@ -519,7 +530,7 @@ def untouched(db, a: Attempt) -> bool:
 def abandon_attempt(db, a: Attempt, total_ms: int = 0, forgot: bool = True):
     a.total_ms = max(a.total_ms, total_ms or 0)
     a.status = "abandoned"
-    a.finished_at = datetime.now()
+    a.finished_at, a.rule = datetime.now(), 2
     a.grade = a.grade_auto = 1 if forgot and not untouched(db, a) else None  # нетронутая попытка остаётся в журнале, но повтор не сдвигает
     review.replay(db, a.task)
     db.commit()

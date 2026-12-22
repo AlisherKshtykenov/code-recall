@@ -133,7 +133,7 @@ def test_old_grades_stay(api, task, db):
     db.commit()
     solve(api, task)
     db.refresh(old)
-    assert old.grade == 4 and checking.summary(old)["grade_why"] == "оценка 97 → легко"
+    assert old.grade == 4 and checking.summary(old)["grade_why"] == "оценка 97 → легко (по прежнему правилу)"
 
 
 def api_version(db, tid):
@@ -146,3 +146,98 @@ def test_editor_check_warns_about_hollow_tests(api, task):
     tid = api.upload("t_editor", files(tests="from solution import total\n\n\ndef test_exists():\n    assert callable(total)\n"))
     assert api.job(api("POST", f"/tasks/{tid}/check")["job"])["check"]["hollow"] == ["с нуля"]
     api("DELETE", f"/tasks/{tid}")
+
+
+# ---------- кирпичик внутри задачи ----------
+
+MEAN = "from bricks.t_part import total\n\n\ndef mean(xs):\n    return total(xs) / len(xs)\n"
+MEAN_TESTS = "from solution import mean\n\n\ndef test_mean():\n    assert mean([4]) == 4\n"
+
+
+@pytest.fixture()
+def built(api):
+    """Задача t_whole из кирпичика t_part, который человек пишет сам."""
+    def make(part_tests):
+        import json
+        part = api.upload("t_part", files(tests=part_tests))
+        meta = {"title": "t_whole", "level": "block", "deps": [{"name": "t_part", "task": "t_part"}], "timeout": 60}
+        whole = api.upload("t_whole", {"task.json": json.dumps(meta), "README.md": "Среднее.\n", "reference/solution.py": MEAN,
+                                       "starter/solution.py": "def mean(xs):\n    ...\n", "tests/test_solution.py": MEAN_TESTS})
+        aid = api("POST", f"/tasks/{whole}/attempts", {"mode": "scratch", "assembly": {"t_part": {"source": "self_scratch"}}})["id"]
+        api.write(aid, MEAN)
+        return part, aid, [whole, part]
+    done = []
+
+    def run(tests):
+        done.extend([*(out := make(tests))[2]])
+        return out[:2]
+    yield run
+    for t in done:
+        api("DELETE", f"/tasks/{t}")
+
+
+def test_failed_brick_is_named_and_returns_alone(api, db, built):
+    from conftest import TESTS
+    part, aid = built(TESTS + "\n\ndef test_first():\n    assert total([5, 1]) == 6\n")
+    api.write(aid, REF.replace("s = 0", "s = 0 if len(xs) < 2 else 1"), path="bricks/t_part.py")
+    a = api.submit(aid)
+    assert a["grade_name"] == "нормально" and "t_part" in a["summary"]["grade_why"]
+    assert a["summary"]["text"].startswith("Сама задача решена верно, дефект в кирпичике t_part: не прошло 3 из 4 его")
+    row = next(r for r in api("GET", "/today")["due"] if r["id"] == part)
+    assert row["weak_brick"] and "; " not in row["reason"]
+
+
+def test_hollow_brick_does_not_move_its_schedule(api, db, built):
+    part, aid = built("from solution import total\n\n\ndef test_exists():\n    assert callable(total)\n")
+    api.write(aid, REF, path="bricks/t_part.py")
+    assert api.submit(aid)["grade_name"] == "нормально"
+    assert db.query(Schedule).filter_by(task_id=part).count() == 0
+
+
+# ---------- прогон без нормального конца ----------
+
+def test_code_that_kills_the_run_is_forgotten(api, task):
+    a = solve(api, task, "import os\n\n\ndef total(xs):\n    os._exit(0)\n")
+    assert (a["score"], a["grade_name"], a["summary"]["kind"], a["summary"]["groups"]) == (0, "забыл", "not_run", [])
+    assert "оборвался" in a["summary"]["text"]
+
+
+def test_stopped_run_is_not_a_verdict():
+    res = {"tests": [{"id": "t", "name": "t", "status": "error", "message": "тест не выполнился"}], "total": 1, "passed": 0, "fatal": "pytest не выдал отчёт"}
+    assert not checking.no_verdict(res) and checking.no_verdict({**res, "stopped": True})
+    assert checking.no_verdict({**res, "fatal": "в окружении нет pytest — установите"})
+
+
+def test_all_broken_tests_blame_the_task(api):
+    tid = api.upload("t_data", files(tests="from solution import total\n\n\ndef test_file():\n    assert total([len(open('нет.txt').read())])\n"))
+    s = solve(api, tid)
+    assert s["grade"] is None and s["summary"]["kind"] == "no_result"
+    assert "1 из 1 тестов падают на самом эталоне" in s["summary"]["text"] and "FileNotFoundError" in s["summary"]["text"]
+    api("DELETE", f"/tasks/{tid}")
+
+
+def test_forgotten_after_a_long_history_returns_tomorrow(api, task, db):
+    """По одной кривой после года успехов «забыл» давал бы перерыв в недели. Старые записи считаются как раньше."""
+    from backend import review
+    from backend.db import Task
+    now = attempts.datetime.now()
+    for days in (400, 390, 360, 280, 120):
+        db.add(Attempt(task_id=task, version_id=api_version(db, task), status="submitted", files="{}", mode="scratch", score=100, grade=3,
+                       grade_auto=3, started_at=now - timedelta(days=days), finished_at=now - timedelta(days=days)))
+    db.commit()
+    a = solve(api, task, BAD)
+    due = lambda: (db.get(Schedule, (task, "scratch")).due_at.date() - now.date()).days
+    assert due() == 1
+    old = db.get(Attempt, a["id"])
+    old.rule = 1
+    db.commit()
+    review.replay(db, db.get(Task, task))
+    db.commit()
+    assert due() > 1
+
+
+def test_journal_says_what_failed(api, task):
+    solve(api, task)
+    solve(api, task, BAD)
+    bad, good = [r["reason"] for r in api("GET", f"/journal?task_id={task}") if r["type"] == "attempt"]
+    assert bad == "упало: test_two и ещё 1" and good == ""

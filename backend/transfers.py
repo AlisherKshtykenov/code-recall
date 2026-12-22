@@ -156,7 +156,7 @@ def code_problem(code: str) -> tuple[str, int | None] | None:
             if m.split(".")[0] in ("solution", "case", "bricks", "slots"):
                 return "Функция от целого здесь недоступна: собери ответ из состояния сам.", n.lineno
             if m.split(".")[0] not in allowed:
-                return f"Модуль {m.split('.')[0]} здесь не нужен: хватит math, numpy, torch и того, что в самом Python.", n.lineno
+                return f"Модуль {m.split('.')[0]} здесь недоступен. Можно: math, collections, itertools, functools, heapq, bisect, numpy, torch и другие модули для счёта; sys, os и работа с файлами закрыты.", n.lineno
         used = n.id if isinstance(n, ast.Name) else ""
         if used in ("open", "eval", "exec", "compile", "globals", "__import__", "setattr") or isinstance(n, ast.Attribute) and (
                 n.attr in FORBIDDEN_ATTRS or n.attr in ("__globals__", "__dict__")):

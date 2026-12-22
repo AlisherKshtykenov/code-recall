@@ -135,9 +135,10 @@ async function viewToday() {
       <button class="icon-btn chev" data-go="${r.id}" data-mode="${r.mode}" title="начать" aria-label="Начать: ${esc(r.name || r.title)}, ${MODE_NAME[r.mode]}">${ICON.play}</button></div>`;
 
   // ---- главный блок
+  const begun = new Set(arr(t.paused).map(a => a.attempt_id));
   const item = (r, i) => `<li><span class="s-n ${r.state || ""}">${r.state === "done" ? ICON.check : r.state === "failed" ? "!" : i + 1}</span>
       <div class="tr-main"><div class="s-name"><a class="row-link mono" href="#/task/${r.id}">${esc(r.name || r.title)}</a>${modeBadge(r.mode, { short: true })}</div>
-        <div class="muted small">${esc(r.state ? stateText(r) : r.why)}</div>${r.state && r.state !== "todo" ? "" : hintsHtml(r.reason)}</div>
+        <div class="muted small">${esc(r.state ? stateText(r) : r.why)}${!r.state && begun.has(r.active_attempt) ? " · уже начата" : ""}</div>${r.state && r.state !== "todo" ? "" : hintsHtml(r.reason)}</div>
       <span class="s-min ${r.median_ms ? "" : "faint"}">${minText(r.median_ms)}</span></li>`;
   const listHtml = items => `<ol class="s-list">${items.slice(0, 7).map(item).join("")}</ol>${items.length > 7 ? `<details class="s-more"><summary>и ещё ${items.length - 7}</summary><ol class="s-list">${items.slice(7).map((r, i) => item(r, i + 7)).join("")}</ol></details>` : ""}`;
   const known = p.items.reduce((sum, r) => sum + (r.median_ms || 0), 0), mins = Math.round(known / 60000), dark = p.items.filter(r => !r.median_ms).length;
@@ -215,7 +216,7 @@ async function viewSession() {
     return;
   }
   const next = cur.items.find(toDo), passed = cur.items.filter(x => x.state === "done" || x.state === "failed"), spent = passed.reduce((n, x) => n + x.total_ms, 0);
-  const more = s.plan.items.length + s.plan.long.length + s.plan.rest.length > 0;
+  const more = arr(s.more)[0];
   view.innerHTML = `<div class="session-page">
     <div class="page-head"><div class="muted">${cur.finished ? "Занятие закончено" : next ? "Занятие идёт" : "Занятие пройдено"}</div>
       <h1 class="big">Сделано ${cur.done} из ${cur.items.length}</h1>
@@ -226,7 +227,7 @@ async function viewSession() {
         ${toDo(x) ? `<span class="s-min">${minText(x.median_ms)}</span>` : passed.includes(x) ? `<span class="s-min">${fmtMs(x.total_ms)}</span>` : ""}</li>`).join("")}</ol>
       <footer>${next && !cur.finished ? `<button class="primary" id="s-next">${ICON.play}${next.state === "active" ? "Продолжить" : "Дальше"}: ${esc(next.name)}</button>` : ""}
         <button class="${next && !cur.finished ? "" : "primary"}" id="s-finish">${cur.finished ? "К «Сегодня»" : "Закончить"}</button>
-        ${more && (!next || cur.finished) ? '<button id="s-more">Ещё одну</button>' : ""}</footer></section>
+        ${more && (!next || cur.finished) ? '<button id="s-more">Ещё одну: ${esc(more.name)}${more.median_ms ? `, ${minText(more.median_ms)}` : ""}</button>' : ""}</footer></section>
     ${next ? '<p class="faint small">Несделанное никуда не денется: вернётся в «Сегодня».</p>' : ""}
     <div id="session-extra"></div></div>`;
   const on = (id, fn) => { const el = $(id); if (el) el.onclick = fn; };
