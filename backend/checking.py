@@ -182,7 +182,7 @@ def run_tests(task: Task, version: TaskVersion, code: dict, python: str, job, as
 def open_run(db, a: Attempt, kind: str) -> CheckRun:
     """Запись о проверке с кодом на момент нажатия. Код хранится, только если менялся с прошлой проверки."""
     last = next((r.files for r in reversed(a.check_runs) if r.files), None)
-    r = CheckRun(attempt_id=a.id, kind=kind, files="" if a.files == last else a.files)
+    r = CheckRun(attempt_id=a.id, kind=kind, total_ms=a.total_ms or 0, files="" if a.files == last else a.files)
     db.add(r)
     db.commit()
     return r
@@ -218,7 +218,7 @@ def check_story(a: Attempt) -> list[dict]:
         ids = {t["id"] for t in failed}
         out.append({"n": i + 1, "kind": r.kind, "status": r.status, "passed": r.passed, "total": r.total, "note": r.note or "",
                     "failed": failed, "fixed": [t["name"] for t in prev if t["id"] not in ids] if prev is not None and r.status == "ok" else [],
-                    "ms": max(0, int((r.at - a.started_at).total_seconds() * 1000)), "diff": diff})
+                    "ms": r.total_ms or 0, "diff": diff})
         code = now
         if r.status == "ok":
             prev = failed

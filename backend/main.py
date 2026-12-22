@@ -122,7 +122,7 @@ def journal(filter: str = "", task_id: int | None = None, db=Depends(get_db)):
         rows = [x for x in rows if x["type"] == "review"]
     elif filter == "drills":
         rows = [x for x in rows if x["type"] == "drill"]
-    return sorted(rows, key=lambda x: x["date"], reverse=True)
+    return sorted(rows, key=lambda x: (x["date"], x["id"]), reverse=True)
 
 
 class CompareIn(BaseModel):

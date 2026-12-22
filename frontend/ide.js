@@ -25,6 +25,7 @@ cfg = {
   refFiles: {файл: эталон}           // просмотр: у вкладки переключатель «мой код / эталон / diff»
   noPaste(path), onOpen(path, model, ide), readonlyFile(path), checkLabel, initialOutput
   bindData(), dataLink
+  noTests, onShortcut()               // без вкладки «Тесты»; что делает Shift+Ctrl/Cmd+Enter вместо «Проверить»
 }
 */
 async function openIDE(root, cfg) {
@@ -65,7 +66,7 @@ async function openIDE(root, cfg) {
           <div class="gutter h" data-g="bottom"></div>
           <section class="pane console-pane" id="p-bottom">
             <div class="pane-head"><div class="tabs" id="con-tabs">
-                <button data-ct="out" class="active">Вывод</button><button data-ct="tests">Тесты</button><button data-ct="repl">Консоль</button></div>
+                <button data-ct="out" class="active">Вывод</button><button data-ct="tests" ${cfg.noTests ? "hidden" : ""}>Тесты</button><button data-ct="repl">Консоль</button></div>
               <span class="grow hide-collapsed"></span>
               <button class="icon-btn hide-collapsed" id="con-clear" title="очистить">⌫</button>
               <button class="icon-btn collapse" data-collapse="bc" title="свернуть" style="margin-left:0">⌄</button></div>
@@ -359,7 +360,7 @@ async function openIDE(root, cfg) {
   // Ctrl/Cmd+S — сохранить, Ctrl/Cmd+Enter — запустить текущий файл
   ide.editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => ide.save());
   ide.editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () => ide.run());
-  ide.editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.Enter, () => ide.check());
+  ide.editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.Enter, () => cfg.onShortcut ? cfg.onShortcut() : ide.check());
   const onKey = e => {
     if (!document.body.contains(root.firstElementChild)) return document.removeEventListener("keydown", onKey);
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") { e.preventDefault(); ide.saveAll(); }

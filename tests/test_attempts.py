@@ -70,10 +70,10 @@ def test_abandoned_after_real_work_is_forgotten(api, task, db):
 
 def test_opening_reference_counts_as_work(api, task):
     aid = api.attempt(task)
-    api.http.get(f"/api/attempts/{aid}/reference")
-    if api("GET", f"/attempts/{aid}")["ref_opened"]:
-        api("POST", f"/attempts/{aid}/abandon", {})
-        assert api("GET", f"/attempts/{aid}")["grade"] == 1
+    api("POST", f"/attempts/{aid}/reference")
+    assert api("GET", f"/attempts/{aid}")["ref_opened"]
+    api("POST", f"/attempts/{aid}/abandon", {})
+    assert api("GET", f"/attempts/{aid}")["grade"] == 1
 
 
 def test_readme_sections_on_repeat(api, task):

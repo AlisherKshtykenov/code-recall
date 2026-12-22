@@ -539,6 +539,24 @@ def give_up(did: int, db=Depends(get_db)):
 
 # ---------- запуск, консоль, файлы ----------
 
+class ResetIn(BaseModel):
+    path: str
+
+
+@router.post("/drills/{did}/reset")
+def reset_file(did: int, body: ResetIn, db=Depends(get_db)):
+    """Вернуть файл к началу расследования: код с дефектом или заготовку улики."""
+    d = active(db, did)
+    broken = json.loads(d.broken)
+    start = {**broken, CLUE: clue_template(broken, bricks.main_module(d.task, json.loads(db.get(TaskVersion, d.version_id).files)))}
+    if body.path not in start:
+        raise HTTPException(400, "этого файла нет в расследовании")
+    d.files = dump({**json.loads(d.files), body.path: start[body.path]})
+    db.commit()
+    (ddir(d) / body.path).write_text(start[body.path], encoding="utf-8")
+    return {"content": start[body.path]}
+
+
 class RunIn(BaseModel):
     path: str
 

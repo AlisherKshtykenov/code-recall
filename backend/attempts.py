@@ -425,11 +425,12 @@ def open_readme(aid: int, body: ReadmeIn, db=Depends(get_db)):
 
 
 @router.post("/attempts/{aid}/check")
-def check(aid: int, db=Depends(get_db)):
+def check(aid: int, body: TimeIn | None = None, db=Depends(get_db)):
     """«Проверить»: тесты без оценки, сколько угодно раз (влияет на оценку только числом нажатий)."""
     a = active(db, aid)
     claim_run(aid)
     a.checks += 1
+    a.total_ms = max(a.total_ms or 0, body.total_ms if body else 0)
     db.commit()
     return {"job": _check_job(db, a, final=False), "checks": a.checks}
 

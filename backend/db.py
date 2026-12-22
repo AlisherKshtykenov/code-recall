@@ -188,6 +188,7 @@ class CheckRun(Base):
     attempt_id = Column(Integer, ForeignKey("attempts.id"), nullable=False, index=True)
     kind = Column(String, default="check")  # check | submit
     at = Column(DateTime, default=datetime.now)
+    total_ms = Column(Integer, default=0)  # время решения к этому моменту
     status = Column(String, default="running")  # running | ok | fatal (не запустилось) | timeout | stopped
     passed = Column(Integer, default=0)
     total = Column(Integer, default=0)
@@ -340,8 +341,21 @@ def drop_orphans():
         db.commit()
 
 
+def backup_before_drills():
+    """База прежней версии: копия в backups/manual/ до того, как появятся новые таблицы и уйдут осиротевшие строки."""
+    if not DB_PATH.exists():
+        return
+    con = sqlite3.connect(DB_PATH)
+    tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    con.close()
+    if "attempts" in tables and "drills" not in tables:
+        from .backup import manual_backup
+        manual_backup("before-drills")
+
+
 def init_db():
     drop_notebook_era()
+    backup_before_drills()
     Base.metadata.create_all(engine)
     add_missing_columns()
     migrate_topics()
