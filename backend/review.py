@@ -11,7 +11,6 @@ from types import SimpleNamespace
 from .db import Attempt, BrickEvent, ReviewSession, Task
 
 GRADES = {1: "забыл", 2: "трудно", 3: "нормально", 4: "легко"}
-THRESHOLDS = [(90, 4), (70, 3), (50, 2), (0, 1)]
 
 # FSRS-4.5, параметры по умолчанию; повтор в тот же день — краткосрочная формула FSRS-5
 W = [0.4872, 1.4003, 3.7145, 13.8206, 5.1618, 1.2298, 0.8975, 0.031, 1.6474, 0.1367,
@@ -133,10 +132,6 @@ def mode_status(row) -> str:
     return "due" if row.due_at.date() <= datetime.now().date() else "solved"
 
 
-def score_grade(score) -> int:
-    return next(g for t, g in THRESHOLDS if (score or 0) >= t)
-
-
 def task_status(t: Task) -> str:
     """new — ещё не решал; due — пора повторить; solved — решено, повтор позже."""
     if t.due_at is None:
@@ -176,8 +171,10 @@ def _reason(db, t: Task, mode: str, last, today) -> str:
                 else "работа над ошибками не пройдена — повторить сегодня")
     if last.status == "abandoned":
         return "прошлая попытка брошена"
-    if last.grade <= 2:
-        return f"прошлый раз ошибся: «{GRADES[last.grade]}», оценка {last.score}"
+    if last.grade == 1:
+        return f"прошлый раз не решил, оценка {last.score}"
+    if last.grade == 2:
+        return f"прошлый раз далось трудно, оценка {last.score}"
     return f"давно не повторял: {ago} дн."
 
 
@@ -252,5 +249,7 @@ def today_lists(db) -> dict:
                 upcoming.append(item)
     overdue.sort(key=lambda x: x["due_at"])
     upcoming.sort(key=lambda x: x["due_at"])
-    from . import drills
-    return {"overdue": overdue, "due": due, "new": new, "upcoming": upcoming, "reviews": reviews, "drill": drills.suggestion(db, tasks)}
+    from . import attempts, drills
+    paused = [attempts.paused_row(db, a) for a in db.query(Attempt).filter_by(status="active").order_by(Attempt.touched_at.desc())
+              if not attempts.untouched(db, a)]
+    return {"paused": paused, "overdue": overdue, "due": due, "new": new, "upcoming": upcoming, "reviews": reviews, "drill": drills.suggestion(db, tasks)}

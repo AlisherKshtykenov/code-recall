@@ -60,7 +60,7 @@ def test_opened_and_closed_is_not_forgotten(api, task, db):
     assert db.query(Schedule).filter_by(task_id=task).count() == 0
 
 
-def test_abandoned_after_real_work_is_forgotten(api, task, db):
+def test_gave_up_after_real_work_is_forgotten(api, task, db):
     aid = api.attempt(task)
     api.write(aid, "def total(xs):\n    return 1\n")
     api("POST", f"/attempts/{aid}/abandon", {"total_ms": 5})

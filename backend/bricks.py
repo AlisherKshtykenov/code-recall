@@ -174,7 +174,7 @@ def last_good(db, task: Task) -> dict | None:
     best = None
     for a in db.query(Attempt).filter_by(task_id=task.id, status="submitted").all():
         res = (json.loads(a.report) if a.report else {}).get("result") or {}
-        if res.get("total") and res.get("passed") == res.get("total"):
+        if res.get("total") and res.get("passed") == res.get("total") and not res.get("hollow"):
             code = json.loads(a.files).get(main)
             if code is not None and (best is None or a.finished_at > best["at"]):
                 mode = a.mode or "scratch"

@@ -59,11 +59,26 @@ def public(a: Attempt, db) -> dict:
             "files": sorted(json.loads(a.files)), "roles": roles, "main_file": main,
             "checks": a.checks, "ref_opened": bool(a.ref_opened), "timeout": t.timeout, "python": py,
             "readme_opened": taskfs.json_list(a.readme_opened), "repeat": is_repeat(a),
+            "summary": checking.summary(a), "old_version": old_version(a),
             "score": a.score, "grade": a.grade, "grade_auto": a.grade_auto, "grade_manual": bool(a.grade_manual),
             "grade_name": review.GRADES.get(a.grade), "grades": review.GRADES, "report": rep,
             "due_at": (lambda r: r.due_at.date().isoformat() if r and r.due_at else None)(review.schedules(db, t).get(mode)),
             "data_link": taskfs.data_link(t.name), "worker": runner.state(f"a{a.id}"),
             "assembly": json.loads(a.assembly or "{}"), "bricks": attempt_bricks(db, a, files)}
+
+
+def old_version(a: Attempt) -> bool:
+    """Задачу изменили, пока попытка была открыта: она идёт по прежним тестам и эталону."""
+    return a.status == "active" and a.task.current is not None and a.version_id != a.task.current.id
+
+
+def paused_row(db, a: Attempt) -> dict:
+    """Отложенная попытка для «Сегодня»: код и время на месте, оценки нет."""
+    ch = json.loads(a.last_check) if a.last_check else None
+    mode = a.mode or "scratch"
+    return {"attempt_id": a.id, "task_id": a.task_id, "name": a.task.name, "title": a.task.title, "mode": mode, "mode_name": taskfs.MODE_NAME[mode],
+            "total_ms": a.total_ms or 0, "touched_at": (a.touched_at or a.started_at).isoformat(timespec="minutes"),
+            "last_check": {"passed": ch["passed"], "total": ch["total"]} if ch and ch.get("total") else None, "old_version": old_version(a)}
 
 
 README_SECTIONS = ("apply", "how")  # «Как применять», «Как работает»
@@ -375,7 +390,7 @@ def _check_job(db, a: Attempt, final: bool) -> str:
 
     def run():
         try:
-            res = checking.run_check(aid, job, code)
+            res = checking.run_check(aid, job, code, final)
         except Exception as e:
             job.note(f"проверка упала: {e}\n")
             res = {"fatal": f"проверка упала: {e}", "tests": [], "passed": 0, "total": 0, "broken": 0}
@@ -448,19 +463,34 @@ def submit(aid: int, body: TimeIn, db=Depends(get_db)):
     return {"job": _check_job(db, a, final=True)}
 
 
+@router.post("/attempts/{aid}/pause")
+def pause(aid: int, body: TimeIn | None = None, db=Depends(get_db)):
+    """Уход со страницы: попытка отложена. Код и время остаются, оценки нет: о памяти закрытая вкладка не говорит."""
+    a = load(db, aid)
+    if a.status != "active":
+        return {"ok": True, "status": a.status}
+    a.total_ms = max(a.total_ms or 0, body.total_ms if body else 0)
+    sync_files(db, a)
+    runner.stop(f"a{aid}")
+    return {"ok": True, "status": a.status}
+
+
 class AbandonIn(BaseModel):
     total_ms: int = 0
+    reason: str = "forgot"  # forgot — «Не помню»; restart — начать заново (без оценки)
 
 
 @router.post("/attempts/{aid}/abandon")
 def abandon(aid: int, body: AbandonIn | None = None, db=Depends(get_db)):
-    """«Сбросить» или уход со страницы: попытка в историю как «брошена» с кодом всех файлов на этот
-    момент и временем. В FSRS — как «забыл»."""
+    """Закончить без сдачи: попытка в историю как «брошена», с кодом и временем. «Не помню» для повторений — «забыл»,
+    «начать заново» расписание не трогает."""
+    if body and body.reason not in ("forgot", "restart"):
+        raise HTTPException(400, "reason: forgot или restart")
     a = load(db, aid)
     if a.status != "active":
         return {"ok": True, "status": a.status}  # повторный сигнал (например, при закрытии вкладки)
     sync_files(db, a)
-    abandon_attempt(db, a, body.total_ms if body else 0)
+    abandon_attempt(db, a, body.total_ms if body else 0, forgot=not body or body.reason == "forgot")
     runner.stop(f"a{aid}")
     return {"ok": True, "status": a.status}
 
@@ -486,11 +516,11 @@ def untouched(db, a: Attempt) -> bool:
         return False
 
 
-def abandon_attempt(db, a: Attempt, total_ms: int = 0):
+def abandon_attempt(db, a: Attempt, total_ms: int = 0, forgot: bool = True):
     a.total_ms = max(a.total_ms, total_ms or 0)
     a.status = "abandoned"
     a.finished_at = datetime.now()
-    a.grade = a.grade_auto = None if untouched(db, a) else 1  # нетронутая попытка остаётся в журнале, но повтор не сдвигает
+    a.grade = a.grade_auto = 1 if forgot and not untouched(db, a) else None  # нетронутая попытка остаётся в журнале, но повтор не сдвигает
     review.replay(db, a.task)
     db.commit()
 

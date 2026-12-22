@@ -28,7 +28,6 @@ async def lifespan(app):
     migrations.migrate_modes()  # разово: режимы «Библиотека / С нуля»
     backup.start_daily_thread()
     runner.start_reaper()
-    start_stale_reaper()
     yield
     runner.stop_all()
 
@@ -58,31 +57,6 @@ async def only_own_page(request, call_next):
     if name not in LOCAL_HOSTS or (origin is not None and origin.split("://", 1)[-1].lower() != host):
         return JSONResponse({"detail": "запрос не со страницы CODE RECALL"}, status_code=403)
     return await call_next(request)
-
-
-STALE_HOURS = 2
-
-
-def start_stale_reaper():
-    """Попытка, о которой сервер не слышал STALE_HOURS (вкладку закрыли, компьютер уснул), —
-    в историю как брошенная, с тем кодом, что был сохранён."""
-    import threading
-    import time
-    from datetime import timedelta
-
-    def loop():
-        while True:
-            try:
-                with SessionLocal() as db:
-                    limit = datetime.now() - timedelta(hours=STALE_HOURS)
-                    for a in db.query(Attempt).filter_by(status="active").all():
-                        if (a.touched_at or a.started_at) < limit:
-                            attempts.abandon_attempt(db, a)
-                            runner.stop(f"a{a.id}")
-            except Exception as e:
-                print("stale reaper:", e)
-            time.sleep(600)
-    threading.Thread(target=loop, daemon=True).start()
 
 
 def get_db():
