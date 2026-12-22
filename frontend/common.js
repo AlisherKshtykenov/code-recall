@@ -440,7 +440,9 @@ async function semanticView(el, mine, ref, labels = ["эталон", "мой к�
   // общая прокрутка двух колонок
   eds[0].onDidScrollChange(e => { if (e.scrollTopChanged) eds[1].setScrollTop(e.scrollTop); });
   eds[1].onDidScrollChange(e => { if (e.scrollTopChanged) eds[0].setScrollTop(e.scrollTop); });
-  return { cmp, dispose: () => eds.forEach(e => { const m = e.getModel(); e.dispose(); m && m.dispose(); }) };
+  // к первому отличию: в каждой колонке — своя первая отличающаяся строка
+  const first = () => [cmp.ref, cmp.mine].forEach((m, i) => { if (m.changed.length) eds[i].revealLineInCenter(m.changed[0]); });
+  return { cmp, first, dispose: () => eds.forEach(e => { const m = e.getModel(); e.dispose(); m && m.dispose(); }) };
 }
 
 // Переключатель «по смыслу / как написано» вокруг двух версий файла (по умолчанию — по смыслу)
@@ -457,14 +459,14 @@ async function diffSwitcher(el, mine, ref, labels) {
     if (mode === "sem") { body.style.overflow = "auto"; view = await semanticView(body, mine, ref, labels); return; }
     await loadMonaco();
     const a = monaco.editor.createModel(ref, "python"), b = monaco.editor.createModel(mine, "python");
-    const d = monaco.editor.createDiffEditor(body, { automaticLayout: true, readOnly: true, originalEditable: false, renderSideBySide: true,
+    const d = monaco.editor.createDiffEditor(body, { automaticLayout: true, readOnly: true, originalEditable: false, renderSideBySide: body.clientWidth > 760,
       minimap: { enabled: false }, fontFamily: "JetBrains Mono, Menlo, monospace", fontSize: 13, fontLigatures: false });
     d.setModel({ original: a, modified: b });
     view = { dispose: () => { d.dispose(); a.dispose(); b.dispose(); } };
   };
   $$("[data-d]", el).forEach(b => b.onclick = () => { mode = b.dataset.d; render(); });
   await render();
-  return { dispose: () => view && view.dispose() };
+  return { dispose: () => view && view.dispose(), first: () => view?.first?.(), differs: () => !!view?.cmp && !view.cmp.equal };
 }
 
 // ---------------- режимы: «Библиотека» (через готовую функцию) и «С нуля» (своими руками) ----------------

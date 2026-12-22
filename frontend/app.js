@@ -15,12 +15,12 @@ function paintStreak() {
 }
 paintStreak();
 
-const routes = { today: viewToday, tasks: viewTasks, task: viewTask, attempt: viewAttempt, edit: viewEdit,
+const routes = { today: viewToday, session: viewSession, tasks: viewTasks, task: viewTask, attempt: viewAttempt, edit: viewEdit,
                  journal: viewJournal, review: viewReview, stats: viewStats, settings: viewSettings, assemble: viewAssemble, map: viewMap, drill: viewDrill, builder: viewBuilder, help: viewHelp };
 let lastHash = location.hash, skipRoute = false, turn = 0, drawing = Promise.resolve();
 function route() {
   if (skipRoute) { skipRoute = false; return; }
-  // из незаконченной попытки не уходим молча: она сохранится как брошенная
+  // экран может попросить задержаться (leaveGuard); уход из решения — пауза, вопросов не задаёт
   if (current && current.leaveGuard && !current.leaveGuard()) {
     skipRoute = true;
     location.hash = lastHash;
@@ -30,7 +30,7 @@ function route() {
   if (current?.leaving) drawing = Promise.all([drawing, current.leaving]);  // следующий экран увидит уже сохранённую попытку
   if (current) { current.dispose(); current = null; }
   const [name, ...args] = location.hash.replace(/^#\/?/, "").split("/");
-  const nav = { task: "tasks", attempt: "journal", drill: "tasks", edit: "tasks", review: "journal", assemble: "tasks", map: "map", builder: "builder" }[name] || name || "today";
+  const nav = { task: "tasks", attempt: "journal", session: "today", drill: "tasks", edit: "tasks", review: "journal", assemble: "tasks", map: "map", builder: "builder" }[name] || name || "today";
   $$(".topbar nav a").forEach(a => a.classList.toggle("active", a.dataset.r === nav));
   // быстрый переход: прошлый экран ещё ждёт данные и дорисовался бы поверх нового — даём ему закончить (не дольше 3 с)
   const my = ++turn, loading = () => { document.body.classList.remove("ide-mode"); view.innerHTML = '<div class="muted spinner">загрузка</div>'; };
@@ -53,10 +53,63 @@ async function startAttempt(taskId, mode) {
   try {
     const t = normTask(await api(`/api/tasks/${taskId}`));
     mode = mode && t.modes.includes(mode) ? mode : t.default_mode;  // по умолчанию первым — «Библиотека»
-    if (t.deps.length && !t.active_attempt) { location.hash = `#/assemble/${taskId}/${mode}`; return; }  // составная — сначала сборка
+    if (t.deps.length && !t.active_attempt) {  // составная — сначала сборка; если в этом режиме собирать нечего, сразу решение
+      const asm = await api(`/api/tasks/${taskId}/assembly?mode=${mode}`).catch(() => null);
+      if (!asm || arr(asm.nodes).length) { location.hash = `#/assemble/${taskId}/${mode}`; return; }
+    }
     const a = await api(`/api/tasks/${taskId}/attempts`, { method: "POST", json: { mode } });
     location.hash = `#/attempt/${a.id}`;
   } catch (e) { toast(e.message, true); }
+}
+
+// ---------------- Занятие: общее для «Сегодня», решения, отчёта и итога ----------------
+const MINUTES = [[10, "10 мин"], [20, "20 мин"], [40, "40 мин"], [0, "всё"]];
+let pickedMinutes = null;  // выбор до старта; после старта его помнит сервер
+const minText = ms => ms ? `≈${Math.max(1, Math.round(ms / 60000))} мин` : "время неизвестно";
+const daysTo = iso => { const d = new Date(`${iso}T00:00`), now = new Date(); return Math.round((d - new Date(now.getFullYear(), now.getMonth(), now.getDate())) / 864e5); };
+const daysAgo = iso => { const n = -daysTo(iso.slice(0, 10)); return n <= 0 ? "сегодня" : n === 1 ? "вчера" : `${n} ${plural(n, "день", "дня", "дней")} назад`; };
+// когда вернётся: «завтра», «9 янв, через 18 дней»
+function backText(iso) {
+  if (!iso) return "";
+  const n = daysTo(iso);
+  return n < 0 ? `ждёт с ${fmtDay(iso)}` : n === 0 ? "вернётся сегодня" : n === 1 ? "вернётся завтра" : `вернётся ${fmtDay(iso)}, через ${n} ${plural(n, "день", "дня", "дней")}`;
+}
+const sessionNow = () => api("/api/session?plan=false").then(r => r.current && !r.current.finished ? r.current : null).catch(() => null);
+const toDo = x => ["todo", "active"].includes(x.state);
+// следующая задача занятия после (taskId, mode): сначала дальше по очереди, потом пропущенные
+function sessionNext(cur, taskId, mode) {
+  const i = cur.items.findIndex(x => x.id === taskId && x.mode === mode);
+  return [...cur.items.slice(i + 1), ...cur.items.slice(0, Math.max(i, 0))].find(toDo) || null;
+}
+const leftText = cur => cur.left_ms || cur.left_unknown
+  ? `осталось ${cur.left_ms ? minText(cur.left_ms) : ""}${cur.left_unknown ? `${cur.left_ms ? " и " : ""}${cur.left_unknown} ${plural(cur.left_unknown, "задача", "задачи", "задач")} без оценки времени` : ""}` : cur.todo ? "время вышло, но спешить некуда" : "всё пройдено";
+const pips = (cur, i = -1) => `<span class="pips" aria-hidden="true">${cur.items.map((x, k) => `<i class="${x.state} ${k === i ? "cur" : ""}"></i>`).join("")}</span>`;
+// Полоса над решением и отчётом. primary — «Дальше» здесь главное действие экрана
+function sessionBar(cur, a, primary = false) {
+  if (!cur) return null;
+  const i = cur.items.findIndex(x => x.id === a.task_id && x.mode === a.mode), next = sessionNext(cur, a.task_id, a.mode);
+  const el = document.createElement("div");
+  el.className = "sbar";
+  el.innerHTML = `<a href="#/session" title="состав и итог занятия">Занятие: ${i >= 0 ? `${i + 1} из ${cur.items.length}` : `сделано ${cur.done} из ${cur.items.length}`}</a>${pips(cur, i)}
+    <span class="muted">${leftText(cur)}</span><span class="grow"></span>
+    <button class="small ${primary ? "primary" : ""}" data-next title="${next && a.status === "active" ? "эта задача отложится, код и время останутся" : ""}">${next ? `Дальше: ${esc(next.name)}` : "Итог занятия"}</button>`;
+  $("[data-next]", el).onclick = () => { if (next) startAttempt(next.id, next.mode); else location.hash = "#/session"; };
+  return el;
+}
+async function startSession(body) {
+  try {
+    const cur = (await api("/api/session", { method: "POST", json: body })).current;
+    const next = body.more ? cur.items[cur.items.length - 1] : cur.items.find(toDo);
+    if (next) startAttempt(next.id, next.mode); else location.hash = "#/session";
+  } catch (e) { toast(e.message, true); }
+}
+// «Начать заново»: прежняя попытка закрывается без оценки, код остаётся в журнале
+async function restartAttempt(attemptId, ms, taskId, mode) {
+  if (!confirm("Начать заново? Нынешний код останется в журнале, на повторения это не повлияет.")) return false;
+  try { await api(`/api/attempts/${attemptId}/abandon`, { method: "POST", json: { total_ms: Math.round(ms || 0), reason: "restart" } }); }
+  catch (e) { toast(e.message, true); return false; }
+  await startAttempt(taskId, mode);
+  return true;
 }
 
 // ---------------- Сегодня (стр. 16) ----------------
@@ -66,66 +119,120 @@ function splitReason(reason) {
   const hints = parts.filter(p => /^сначала /.test(p) || /^сломано зависимостью/.test(p));
   return { text: parts.filter(p => !hints.includes(p)).join(" · "), hints };
 }
+const hintsHtml = reason => splitReason(reason).hints.map(h => `<div class="hint">↳ ${esc(h)}</div>`).join("");
 async function viewToday() {
-  const [t, st, all] = await Promise.all([api("/api/today"), api("/api/stats").catch(() => null), apiList("/api/tasks")]);
+  const [t, s, all] = await Promise.all([api("/api/today"), api(`/api/session${pickedMinutes == null ? "" : `?minutes=${pickedMinutes}`}`), apiList("/api/tasks")]);
   const learn = Object.fromEntries(all.map(x => [x.id, Object.fromEntries(MODES.map(m => [m, x.mode_stats?.[m]?.learn || "none"]))]));
-  const weak = [...t.overdue, ...t.due].filter(r => r.weak_brick);
-  const overdue = t.overdue.filter(r => !r.weak_brick), due = t.due.filter(r => !r.weak_brick);
-  const todo = [...overdue, ...due, ...weak];
-  const known = todo.filter(r => r.median_ms), mins = Math.round(known.reduce((a, r) => a + r.median_ms, 0) / 60000);
-  const byMode = m => todo.filter(r => r.mode === m).length;
-  const first = todo[0] || t.new[0];
-  const row = (r, opts = {}) => {
-    const { text, hints } = splitReason(r.reason);
-    return `<div class="trow2" data-id="${r.id}">
-      <div class="tr-main"><div class="tr-name"><b class="mono">${esc(r.name || r.title)}</b>${opts.inline ? `<span class="faint"> · ${MODE_NAME[r.mode]}</span>` : ""}</div><div class="muted small">${esc(text)}</div>
-        ${hints.map(h => `<div class="hint">↳ ${esc(h)}</div>`).join("")}</div>
-      ${opts.compact ? "" : opts.mini ? catTag(r.category) : `${modeBadge(r.mode, { short: true })}${levelTag(r.level)}${catTag(r.category)}<span class="ms-slot">${modeHalves(learn[r.id])}</span>`}
-      ${(sc => sc != null ? `<span class="score-b ${sc >= 70 ? "ok" : sc >= 50 ? "warn" : "err"}">${sc}</span>` : "")(opts.scoreOf?.(r))}
-      ${opts.button ? `<button class="small" data-go="${r.id}" data-mode="${r.mode}">${opts.button}</button>` : `<span class="chev" data-go="${r.id}" data-mode="${r.mode}">${ICON.chevron}</span>`}</div>`;
-  };
-  const card = (title, dot, items, opts = {}) => items.length ? `<section class="tcard"><header><i class="dot-${dot}"></i><h2>${title}</h2><span class="faint">${opts.total ?? items.length}</span>
-      ${opts.note ? `<span class="grow"></span><span class="faint small">${opts.note}</span>` : ""}</header>${items.map(r => row(r, opts)).join("")}</section>` : "";
-  const cal = arr(st?.calendar).slice(-12);
-  const today = new Date();
-  view.innerHTML = `<div class="today">
-    <div class="today-head"><div>
-      <div class="muted">${today.toLocaleDateString("ru", { weekday: "long", day: "numeric", month: "long" }).replace(/^./, c => c.toUpperCase())}</div>
-      <h1 class="big">${todo.length ? `На сегодня ${todo.length} ${plural(todo.length, "задача", "задачи", "задач")}${mins ? ` · около ${mins} ${plural(mins, "минуты", "минут", "минут")}` : ""}` : "На сегодня повторений нет"}</h1>
-      <div class="row">${overdue.length ? `<span class="badge dot err">${overdue.length} просрочено</span>` : ""}${due.length ? `<span class="badge dot warn">${due.length} по плану</span>` : ""}
-        ${t.new.length ? `<span class="badge dot new">${t.new.length} ${plural(t.new.length, "новая", "новые", "новых")}</span>` : ""}
-        ${todo.length ? `<span class="faint">по режимам:</span>${byMode("library") ? `<span class="mb mb-lib">${ICON.book}${byMode("library")}</span>` : ""}${byMode("scratch") ? `<span class="mb mb-scr">${ICON.gear}${byMode("scratch")}</span>` : ""}` : ""}</div></div>
-      <span class="grow"></span>
-      <div class="streak-card">${st ? `<div><b class="num">${st.streak.current}</b> ${plural(st.streak.current, "день", "дня", "дней")} подряд
-          <div class="sq-row">${cal.map(d => `<i class="${d.count ? "on" : ""}" title="${d.date}: ${d.count}"></i>`).join("")}</div></div>` : ""}
-        ${first ? `<button class="primary" id="go-first">${ICON.play}Начать первую — ${esc(first.name || first.title)} · ${MODE_NAME[first.mode]}</button>` : ""}</div>
-    </div>
-    ${!todo.length && !t.reviews.length ? `<div class="card">${emptyState({ icon: "check", tone: "ok", title: "На сегодня всё",
-        text: `${t.upcoming.length ? `Ближайшие 7 дней ждут ${t.upcoming.length} ${plural(t.upcoming.length, "задача", "задачи", "задач")}.` : ""}`,
-        actions: `${t.new[0] ? `<button id="take-new">Взять новую — ${esc(t.new[0].name || t.new[0].title)}</button>` : ""}<a class="btn link" href="#/stats">Статистика</a>` })}</div>` : ""}
-    <div class="today-cols"><div>
+  const todo = [...t.overdue, ...t.due], p = s.plan, cur = s.current && !s.current.finished ? s.current : null;
+  const paused = arr(t.paused).filter(a => !cur?.items.some(x => x.id === a.task_id && x.mode === a.mode));  // начатое в занятии уже видно в нём
+  const key = r => `${r.id}/${r.mode}`, taken = new Set((cur ? cur.items : p.items).map(key));
+  const rest = todo.filter(r => !taken.has(key(r))), byMode = m => rest.filter(r => r.mode === m).length;
+  const row = (r, opts = {}) => `<div class="trow2 ${opts.inline ? "" : "tall"}" data-id="${r.id}">
+      <div class="tr-main"><div class="tr-name"><a class="row-link mono" href="#/task/${r.id}">${esc(r.name || r.title)}</a>${opts.inline ? `<span class="faint"> · ${MODE_NAME[r.mode]}</span>` : ""}</div>
+        <div class="muted small">${esc(splitReason(r.reason).text)}</div>${hintsHtml(r.reason)}</div>
+      <div class="tr-tags">${opts.inline ? catTag(r.category) : `${modeBadge(r.mode, { short: true })}${levelTag(r.level)}${catTag(r.category)}<span class="ms-slot">${modeHalves(learn[r.id])}</span>`}
+        ${r.weak_brick && r.last_score != null ? `<span class="score-b ${r.last_score >= 70 ? "ok" : r.last_score >= 50 ? "warn" : "err"}">${r.last_score}</span>` : ""}</div>
+      <button class="icon-btn chev" data-go="${r.id}" data-mode="${r.mode}" title="начать" aria-label="Начать: ${esc(r.name || r.title)}, ${MODE_NAME[r.mode]}">${ICON.play}</button></div>`;
+
+  // ---- главный блок
+  const item = (r, i) => `<li><span class="s-n ${r.state || ""}">${r.state === "done" ? ICON.check : r.state === "failed" ? "!" : i + 1}</span>
+      <div class="tr-main"><div class="s-name"><a class="row-link mono" href="#/task/${r.id}">${esc(r.name || r.title)}</a>${modeBadge(r.mode, { short: true })}</div>
+        <div class="muted small">${esc(r.state ? stateText(r) : r.why)}</div>${r.state && r.state !== "todo" ? "" : hintsHtml(r.reason)}</div>
+      <span class="s-min ${r.median_ms ? "" : "faint"}">${minText(r.median_ms)}</span></li>`;
+  const listHtml = items => `<ol class="s-list">${items.slice(0, 7).map(item).join("")}</ol>${items.length > 7 ? `<details class="s-more"><summary>и ещё ${items.length - 7}</summary><ol class="s-list">${items.slice(7).map((r, i) => item(r, i + 7)).join("")}</ol></details>` : ""}`;
+  const known = p.items.reduce((sum, r) => sum + (r.median_ms || 0), 0), mins = Math.round(known / 60000), dark = p.items.filter(r => !r.median_ms).length;
+  const seg = `<div class="row s-pick"><span class="muted small" id="s-pick-l">Сколько есть времени</span><div class="seg" role="group" aria-labelledby="s-pick-l">${MINUTES.map(([m, n]) => `<button data-min="${m}" class="${m === s.minutes ? "sel" : ""}" aria-pressed="${m === s.minutes}">${n}</button>`).join("")}</div></div>`;
+  const longRow = p.long.length && !cur ? `<div class="s-long">${p.long.map(r => `<div><span>${p.over ? "ещё длиннее" : "не влезает"}: <b class="mono">${esc(r.name)}</b> <span class="muted">· ${MODE_NAME[r.mode]}, ${minText(r.median_ms)}</span></span><button class="small" data-go="${r.id}" data-mode="${r.mode}">Начать её</button></div>`).join("")}</div>` : "";
+  const upload = `<button class="primary" id="t-upload">${ICON.upload}Загрузить папки</button><a class="btn" href="#/builder">${ICON.plus}Новая задача</a>`;
+  let main;
+  if (cur) {
+    const next = cur.items.find(toDo);
+    main = `<section class="tcard sess"><header><h1>Занятие: сделано ${cur.done} из ${cur.items.length}</h1><span class="grow"></span><span class="muted">${leftText(cur)}</span></header>
+      ${listHtml(cur.items)}<footer>${next ? `<button class="primary" id="s-next">${ICON.play}${next.state === "active" ? "Продолжить" : "Дальше"}: ${esc(next.name)}</button><a class="btn link" href="#/session">Ход и итог</a>`
+        : '<a class="btn primary" href="#/session">Итог занятия</a>'}</footer></section>`;
+  } else if (!s.tasks) {
+    main = `<section class="tcard">${emptyState({ icon: "blocks", title: "Задач пока нет",
+      text: "Задача — папка с эталоном и тестами. Готовые лежат в репозитории, в папке <span class=\"mono\">examples</span>: перетащи оттуда одну или сразу несколько. Для начала хватит <span class=\"mono\">mae</span> или <span class=\"mono\">quicksort</span>.", actions: upload })}</section>`;
+  } else if (!p.items.length || p.fresh) {
+    const first = p.items[0], start = first && !s.ever;
+    main = `<section class="tcard sess"><header><h1>${start ? "Начни с первой задачи" : "На сегодня всё"}</h1></header>
+      <p class="s-note">${start ? "Повторять пока нечего: ты ещё ничего не сдавал."
+        : `${s.done_today ? `Сегодня сдано: ${s.done_today}. ` : ""}Повторять нечего.${t.upcoming.length ? ` За 7 дней вернётся ${t.upcoming.length} ${plural(t.upcoming.length, "задача", "задачи", "задач")}.` : ""}`}${first && !start ? " Если есть силы — одна новая:" : ""}</p>
+      ${first ? `${listHtml([first])}<footer><button class="${s.done_today ? "" : "primary"}" id="s-start">${ICON.play}Взять новую: ${esc(first.name)}</button></footer>` : ""}</section>`;
+  } else {
+    main = `<section class="tcard sess"><header><h1>Занятие ${mins ? `≈${mins} ${plural(mins, "минута", "минуты", "минут")}` : ""}${dark ? `<span class="muted s-dark">${mins ? "и " : ""}${dark} ${plural(dark, "задача", "задачи", "задач")} без оценки времени</span>` : ""}</h1><span class="grow"></span>${seg}</header>
+      ${p.over ? `<p class="s-note warn">Короче ${s.minutes} минут ничего нет: взята самая короткая, она длиннее.</p>` : ""}
+      ${listHtml(p.items)}<footer><button class="primary" id="s-start">${ICON.play}Начать занятие</button></footer>${longRow}</section>`;
+  }
+  const pausedRow = a => { const c = a.last_check, full = c && c.total && c.passed === c.total;
+    return `<div class="trow2" data-att="${a.attempt_id}"><div class="tr-main"><div class="s-name"><a class="row-link mono" href="#/attempt/${a.attempt_id}">${esc(a.name || a.title)}</a>${modeBadge(a.mode, { short: true })}</div>
+        <div class="small"><span class="${full ? "ok" : "muted"}">${c && c.total ? `${c.passed}/${c.total}, не сдано` : "ещё не проверялась"}</span><span class="muted"> · ${fmtMs(a.total_ms)} в работе${a.touched_at ? ` · отложена ${daysAgo(a.touched_at)}` : ""}</span></div>
+        ${a.old_version ? '<div class="hint">↳ задача с тех пор изменилась: эта попытка идёт по прежней версии</div>' : ""}</div>
+      ${a.old_version ? `<button class="small" data-restart="${a.attempt_id}">Начать заново</button>` : ""}<button class="small" data-cont="${a.attempt_id}">Продолжить</button></div>`; };
+  const fold = (id, dot, title, n, body, open = false) => n ? `<details class="tcard" id="${id}" ${open ? "open" : ""}><summary><i class="dot-${dot}"></i><h2>${title}</h2><span class="faint">${n}</span><span class="grow"></span></summary>${body}</details>` : "";
+  view.innerHTML = `<div class="today"><div class="row today-line"><span class="muted">${new Date().toLocaleDateString("ru", { weekday: "long", day: "numeric", month: "long" }).replace(/^./, c => c.toUpperCase())}</span><span class="grow"></span>
+      ${todo.length ? `<span class="muted small">пора повторить: ${todo.length}</span>` : ""}</div>
+    <div class="today-cols ${s.tasks ? "" : "solo"}"><div>${main}
+      ${paused.length ? `<section class="tcard"><header><i class="dot-due"></i><h2>Отложено</h2><span class="faint">${paused.length}</span></header>${paused.map(pausedRow).join("")}</section>` : ""}
+    </div><div>
       ${t.reviews.length ? `<section class="tcard"><header><i class="dot-due"></i><h2>Работа над ошибками</h2><span class="faint">${t.reviews.length}</span></header>
-        ${t.reviews.map(r => `<div class="trow2" data-review="${r.id}"><div class="tr-main"><b>${esc(r.title)}</b><div class="muted small">${esc(r.reason)}</div></div>${modeBadge(r.mode, { short: true })}<button class="small primary">Продолжить</button></div>`).join("")}</section>` : ""}
-      ${card("Просрочено", "fail", overdue, { cls: "due" })}
-      ${card("На сегодня", "due", due, { cls: "due" })}
-      ${t.drill ? `<section class="tcard"><header><i class="dot-new"></i><h2>Расследование</h2><span class="grow"></span><span class="faint small">в коде один дефект</span></header>
+        ${t.reviews.map(r => `<div class="trow2" data-review="${r.id}"><div class="tr-main"><a class="row-link" href="#/review/${r.id}">${esc(r.title)}</a><div class="muted small">${esc(r.reason)}</div></div>${modeBadge(r.mode, { short: true })}<button class="small">Продолжить</button></div>`).join("")}</section>` : ""}
+      ${fold("t-rest", "due", "Остальное подождёт", rest.length, rest.map(r => row(r)).join("")
+        + `<p class="faint small t-foot">${byMode("library") ? `${MODE_NAME.library}: ${byMode("library")}` : ""}${byMode("library") && byMode("scratch") ? " · " : ""}${byMode("scratch") ? `${MODE_NAME.scratch}: ${byMode("scratch")}` : ""}</p>`)}
+      ${fold("t-new", "new", "Новые", t.new.length, t.new.slice(0, 3).map(r => row(r, { inline: true })).join("")
+        + (t.new.length > 3 ? `<p class="small t-foot"><a href="#/tasks" id="t-all-new">Все новые: ${t.new.length}</a></p>` : ""))}
+      ${t.drill ? `<section class="tcard"><header><i class="dot-plan"></i><h2>Расследование</h2><span class="grow"></span><span class="faint small">в коде один дефект</span></header>
         <div class="trow2" data-drill><div class="tr-main"><b class="mono">${esc(t.drill.name)}</b><div class="small">${esc(t.drill.symptom)}</div><div class="muted small">${esc(t.drill.reason)}</div></div>
           <button class="small">${t.drill.drill ? "Продолжить" : "Расследовать"}</button></div></section>` : ""}
-    </div><div>
-      ${card("Слабые кирпичики", "fail", weak, { compact: true, inline: true, button: "Повторить", note: "из ошибок в больших задачах", scoreOf: r => r.last_score })}
-      ${card("Новые", "new", t.new.slice(0, 8), { mini: true, inline: true, total: t.new.length })}${t.new.length > 8 ? `<p class="faint small">и ещё ${t.new.length - 8} — в <a href="#/tasks">Задачах</a></p>` : ""}
-      ${t.upcoming.length ? `<details class="tcard"><summary><i class="dot-plan"></i><h2>Ближайшие 7 дней</h2><span class="faint">${t.upcoming.length}</span></summary>${t.upcoming.map(r => row(r, { cls: "solved" })).join("")}</details>` : ""}
-      ${todo.length ? '<p class="faint small">Порядок: сначала кирпичики, потом собранное из них; по каждой задаче — сначала применение, потом устройство.</p>' : ""}
+      ${fold("t-soon", "plan", "Ближайшие 7 дней", t.upcoming.length, t.upcoming.map(r => row(r)).join(""))}
     </div></div></div>`;
+
   $$("[data-go]").forEach(b => b.onclick = e => { e.stopPropagation(); startAttempt(b.dataset.go, b.dataset.mode); });
   $$(".trow2[data-id]").forEach(tr => tr.onclick = () => { location.hash = `#/task/${tr.dataset.id}`; });
   $$(".trow2[data-review]").forEach(tr => tr.onclick = () => { location.hash = `#/review/${tr.dataset.review}`; });
-  const dr = $("[data-drill]");
-  if (dr) dr.onclick = () => t.drill.drill ? (location.hash = `#/drill/${t.drill.drill}`) : startDrill(t.drill.task_id);
-  const gf = $("#go-first");
-  if (gf) gf.onclick = () => startAttempt(first.id, first.mode);
-  const tn = $("#take-new");
-  if (tn) tn.onclick = () => startAttempt(t.new[0].id, t.new[0].mode);
+  $$(".trow2[data-att]").forEach(tr => tr.onclick = () => { location.hash = `#/attempt/${tr.dataset.att}`; });
+  $$("[data-restart]").forEach(b => b.onclick = e => { e.stopPropagation(); const a = paused.find(x => x.attempt_id === +b.dataset.restart); restartAttempt(a.attempt_id, a.total_ms, a.task_id, a.mode); });
+  $$("[data-min]").forEach(b => b.onclick = async () => { pickedMinutes = +b.dataset.min; await viewToday(); $(`[data-min="${pickedMinutes}"]`)?.focus(); });
+  const on = (id, fn) => { const el = $(id); if (el) el.onclick = fn; };
+  on("[data-drill]", () => t.drill.drill ? (location.hash = `#/drill/${t.drill.drill}`) : startDrill(t.drill.task_id));
+  on("#s-start", e => { e.currentTarget.disabled = true; startSession({ minutes: s.minutes }).finally(() => { const b = $("#s-start"); if (b) b.disabled = false; }); pickedMinutes = null; });
+  on("#s-next", () => { const next = cur.items.find(toDo); startAttempt(next.id, next.mode); });
+  on("#t-upload", uploadDialog);
+  on("#t-all-new", () => { lib.status = "new"; });
+}
+
+// ---------------- Итог занятия ----------------
+// что стало с задачей занятия — одной фразой
+function stateText(x) {
+  return { todo: "ещё не начата", active: `начата, ${fmtMs(x.total_ms)} в работе`, checking: "проверяется", gone: "задача удалена",
+    done: `сдана: «${x.grade || "без уровня"}»${x.due_at ? `, ${backText(x.due_at)}` : ""}`,
+    failed: `не далась${x.due_at ? `, ${backText(x.due_at)}` : ""}` }[x.state] || x.state;
+}
+async function viewSession() {
+  const s = await api("/api/session"), cur = s.current;
+  if (!cur) {
+    view.innerHTML = `<div class="session-page"><div class="card">${emptyState({ icon: "clock", title: "Занятия сейчас нет", text: "Состав и время выбираются на экране «Сегодня».", actions: '<a class="btn primary" href="#/today">К «Сегодня»</a>' })}</div></div>`;
+    return;
+  }
+  const next = cur.items.find(toDo), passed = cur.items.filter(x => x.state === "done" || x.state === "failed"), spent = passed.reduce((n, x) => n + x.total_ms, 0);
+  const more = s.plan.items.length + s.plan.long.length + s.plan.rest.length > 0;
+  view.innerHTML = `<div class="session-page">
+    <div class="page-head"><div class="muted">${cur.finished ? "Занятие закончено" : next ? "Занятие идёт" : "Занятие пройдено"}</div>
+      <h1 class="big">Сделано ${cur.done} из ${cur.items.length}</h1>
+      <div class="row">${pips(cur)}<span class="muted">${passed.length ? `${fmtMs(spent)} за работой` : "пока ничего не сдано"}${next && !cur.finished ? ` · ${leftText(cur)}` : ""}</span></div></div>
+    <section class="tcard sess"><ol class="s-list">${cur.items.map((x, i) => `<li><span class="s-n ${x.state}">${x.state === "done" ? ICON.check : x.state === "failed" ? "!" : i + 1}</span>
+        <div class="tr-main"><div class="s-name">${x.state === "gone" ? `<span class="mono faint">${esc(x.name || x.title)}</span>` : `<a class="row-link mono" href="#/${x.attempt_id ? `attempt/${x.attempt_id}` : `task/${x.id}`}">${esc(x.name || x.title)}</a>`}${modeBadge(x.mode, { short: true })}</div>
+          <div class="muted small">${esc(stateText(x))}</div></div>
+        ${toDo(x) ? `<span class="s-min">${minText(x.median_ms)}</span>` : passed.includes(x) ? `<span class="s-min">${fmtMs(x.total_ms)}</span>` : ""}</li>`).join("")}</ol>
+      <footer>${next && !cur.finished ? `<button class="primary" id="s-next">${ICON.play}${next.state === "active" ? "Продолжить" : "Дальше"}: ${esc(next.name)}</button>` : ""}
+        <button class="${next && !cur.finished ? "" : "primary"}" id="s-finish">${cur.finished ? "К «Сегодня»" : "Закончить"}</button>
+        ${more && (!next || cur.finished) ? '<button id="s-more">Ещё одну</button>' : ""}</footer></section>
+    ${next ? '<p class="faint small">Несделанное никуда не денется: вернётся в «Сегодня».</p>' : ""}
+    <div id="session-extra"></div></div>`;
+  const on = (id, fn) => { const el = $(id); if (el) el.onclick = fn; };
+  on("#s-next", () => startAttempt(next.id, next.mode));
+  on("#s-more", () => startSession({ more: true }));
+  on("#s-finish", async () => { if (!cur.finished) await api("/api/session/finish", { method: "POST" }).catch(e => toast(e.message, true)); location.hash = "#/today"; });
 }
 
 // ---------------- Задачи (стр. 17) ----------------
@@ -196,13 +303,13 @@ async function viewTasks() {
       && (p.name + " " + p.note + " " + arr(p.categories).join(" ")).toLowerCase().includes(lib.q.toLowerCase()));
     const best = t => MODES.map(m => t.mode_stats?.[m]?.best ?? "—").join('<span class="faint"> | </span>');
     $("#rows").innerHTML = rows.map(t => `<tr class="link" data-id="${t.id}" draggable="true" title="${esc(t.title)} — перетащите на узел дерева, чтобы перенести">
-      <td><span class="mono title">${esc(t.name)}</span>${t.active_attempt ? ' <span class="badge warn">в процессе</span>' : ""}${t.broken ? ` <span class="badge err" title="${esc(t.broken)}">сломано</span>` : ""}</td>
+      <td><a class="row-link mono title" draggable="false" href="#/task/${t.id}">${esc(t.name)}</a>${t.active_attempt ? ' <span class="badge warn">в процессе</span>' : ""}${t.broken ? ` <span class="badge err" title="${esc(t.broken)}">сломано</span>` : ""}</td>
       <td>${levelTag(t.level)}</td><td>${t.category ? catTag(t.category) : '<span class="faint">—</span>'}</td>
       <td><div class="row" style="gap:4px;flex-wrap:nowrap">${t.tags.filter(g => !["стена", "блок"].includes(g)).slice(0, 1).map(g => `<span class="tag">${esc(g)}</span>`).join("")}</div></td>
       <td>${t.modes.length ? modePair(t.learn) : '<span class="badge plan">концепт</span>'}</td>
       <td class="nowrap mono-num">${best(t)}</td><td class="nowrap ${t.dueCls}">${t.dueText}</td></tr>`).join("")
       + plan.map(p => `<tr class="link planned" data-plan="${esc(p.name)}" title="кирпичик карты — задачи ещё нет; клик — создать">
-        <td><span class="mono title">${esc(p.name)}</span></td><td><span class="faint">—</span></td><td>${arr(p.categories)[0] ? catTag(p.categories[0]) : ""}</td><td></td>
+        <td><button class="row-link mono title">${esc(p.name)}</button></td><td><span class="faint">—</span></td><td>${arr(p.categories)[0] ? catTag(p.categories[0]) : ""}</td><td></td>
         <td><span class="badge plan">${p.kind === "concept" ? "концепт" : "план"}</span></td><td class="faint">—</td><td class="faint small">в ${p.rows.length} стр. карты</td></tr>`).join("")
       || `<tr><td colspan="7">${emptyState({ icon: "search", title: "Ничего не найдено", text: "Сбросьте фильтры или поиск." })}</td></tr>`;
     $("#lib-foot").textContent = `Показано ${rows.length} из ${tasks.length}${plan.length ? ` · запланировано ${plan.length}` : ""}`;
@@ -275,7 +382,7 @@ function uploadDialog() {
       try {
         const out = await api("/api/tasks/upload", { method: "POST", body: form(items) });
         toast(out.map(o => `${o.folder}: ${{ created: "создана", new_version: `версия ${o.version}`, unchanged: "без изменений", slot: `слот ${o.slot}` }[o.status] || o.error}`).join(" · "), out.some(o => o.status === "error"));
-        close(); viewTasks();
+        close(); route();  // с какого экрана загружали, тот и обновится
       } catch (e) { toast(e.message, true); }
     };
   }
@@ -464,9 +571,12 @@ async function bindDataPrompt(taskId, ide) {
 // ---------------- Журнал ----------------
 const JSTATUS = { fixed: "ok", gave_up: "warn", active: "warn", checking: "warn", abandoned: "err", passed: "ok", partial: "warn", failed: "err" };
 
+// «брошена» сервера — попытка, законченная без сдачи: «не помню» или «начать заново»
+const attemptWord = r => r.status === "abandoned" && r.type !== "review" && r.type !== "drill" ? "не сдана" : r.status_name;
+
 // Таблица попыток и «работы над ошибками» (стр. 23). opts.task_id — только одна задача.
 const JF = [["", "все", () => true], ["library", "библиотека", r => r.mode === "library"], ["scratch", "с нуля", r => r.mode === "scratch"],
-  ["abandoned", "брошенные", r => r.status === "abandoned"], ["errors", "с ошибками", r => ["abandoned", "partial", "failed"].includes(r.status)],
+  ["abandoned", "не законченные", r => r.status === "abandoned"], ["errors", "с ошибками", r => ["abandoned", "partial", "failed"].includes(r.status)],
   ["reviews", "работа над ошибками", r => r.type === "review"], ["drills", "расследования", r => r.type === "drill"]];
 async function journalTable(box, opts = {}, filter = "") {
   const all = await api(`/api/journal?${new URLSearchParams(opts.task_id ? { task_id: opts.task_id } : {})}`);
@@ -474,17 +584,18 @@ async function journalTable(box, opts = {}, filter = "") {
   box.innerHTML = `<div class="row jr-filters">${JF.map(([k, n, f]) => { const c = all.filter(f).length;
       return `<button class="fchip ${k === filter ? "sel" : ""}" data-f="${k}" ${c || !k ? "" : "disabled"}>${n} <span class="faint">${c}</span></button>`; }).join("")}</div>
     ${rows.length ? `<div class="scroll-x"><table class="jr-table"><thead><tr><th>Дата</th>${opts.task_id ? "" : "<th>Задача</th>"}<th>Режим</th><th>Тип</th><th>Статус</th><th>Оценка</th><th>Время</th><th>«Проверить»</th><th>Эталон</th><th>Что пошло не так</th><th></th></tr></thead><tbody>
-    ${rows.map(r => `<tr class="link" data-open="${r.type === "drill" ? `#/drill/${r.id}` : r.type === "review" ? `#/review/${r.id}${r.status === "active" ? "" : "/report"}` : `#/attempt/${r.id}`}">
-      <td class="nowrap muted">${fmtDate(r.date)}</td>${opts.task_id ? "" : `<td><span class="title">${esc(r.task)}</span></td>`}
+    ${rows.map(r => { const href = r.type === "drill" ? `#/drill/${r.id}` : r.type === "review" ? `#/review/${r.id}${r.status === "active" ? "" : "/report"}` : `#/attempt/${r.id}`;
+      return `<tr class="link" data-open="${href}">
+      <td class="nowrap muted">${opts.task_id ? `<a class="row-link" href="${href}">${fmtDate(r.date)}</a>` : fmtDate(r.date)}</td>${opts.task_id ? "" : `<td><a class="row-link title" href="${href}">${esc(r.task)}</a></td>`}
       <td>${r.mode ? modeBadge(r.mode, { short: true }) : ""}</td>
       <td class="nowrap">${r.type === "review" ? `работа над ошибками${r.status === "active" ? ` <span class="faint small">шаг ${r.step}/3</span>` : ""}` : r.type === "drill" ? "расследование" : "попытка"}</td>
-      <td><span class="badge dot ${JSTATUS[r.status] || ""}">${esc(r.status_name)}</span></td>
+      <td><span class="badge dot ${JSTATUS[r.status] || ""}">${esc(attemptWord(r))}</span></td>
       <td class="mono-num">${r.score ?? '<span class="faint">—</span>'}</td><td class="mono muted">${fmtMs(r.total_ms)}</td>
       <td class="muted">${r.checks}</td><td>${r.type === "drill" ? '<span class="faint">—</span>' : r.ref_opened ? `<span class="warn small">${r.type === "review" ? "подглядывал" : "да"}</span>` : '<span class="faint">нет</span>'}</td>
       <td class="jr-why">${r.reason ? esc(r.reason) : '<span class="faint">—</span>'}</td>
       <td style="text-align:right">${r.type === "attempt" && ["abandoned", "partial", "passed"].includes(r.status)
-        ? `<button class="small ${r.status === "passed" ? "link" : ""}" data-review="${r.id}">Работа над ошибками</button>` : ""}</td></tr>`).join("")}
-    </tbody></table></div>` : emptyState({ icon: "files", title: "Записей нет", text: filter ? "По этому фильтру пусто." : "Сданные, брошенные попытки, работа над ошибками и расследования появятся здесь." })}`;
+        ? `<button class="small ${r.status === "passed" ? "link" : ""}" data-review="${r.id}">Работа над ошибками</button>` : ""}</td></tr>`; }).join("")}
+    </tbody></table></div>` : emptyState({ icon: "files", title: "Записей нет", text: filter ? "По этому фильтру пусто." : "Попытки, работа над ошибками и расследования появятся здесь." })}`;
   $$("[data-f]", box).forEach(b => b.onclick = () => journalTable(box, opts, b.dataset.f));
   $$("tr[data-open]", box).forEach(tr => tr.onclick = e => { if (!e.target.closest("button")) location.hash = tr.dataset.open; });
   $$("[data-review]", box).forEach(b => b.onclick = e => { e.stopPropagation(); startReview(+b.dataset.review); });
@@ -525,86 +636,164 @@ function reviewsProgressHtml(list) {
   return `<div class="label mt">Работа над ошибками</div>${rows.join("")}`;
 }
 
-// ---------------- Отчёт после сдачи (стр. 19) — отдельная страница; код и тесты — «Код в редакторе» ----------------
+// ---------------- Отчёт после сдачи (стр. 19): сначала причина, цифры — в «Подробностях» ----------------
+const baseTest = name => String(name || "").replace(/\[.*$/, "");
+const failing = t => t.status === "fail" || t.status === "error";
+// Сервер без summary (или старая попытка на нём): то же самое из результата прогона
+function reportSummary(a) {
+  if (a.summary?.text) return { ...a.summary, groups: arr(a.summary.groups) };
+  const res = a.report?.result || {}, tests = arr(res.tests).filter(t => t.status !== "broken" && t.status !== "skip"), bad = tests.filter(failing);
+  const groups = [];
+  for (const t of bad) {
+    const g = groups.find(x => x.name === baseTest(t.name) && x.brick === (t.brick || null));
+    if (g) g.count++; else groups.push({ name: baseTest(t.name), count: 1, message: t.message || t.status, brick: t.brick || null });
+  }
+  const n = tests.length, word = plural(n, "проверка", "проверки", "проверок");
+  const [kind, text] = res.timeout ? ["timeout", "Код не уложился в лимит времени"]
+    : bad.length ? ["defect", `Код неверен: не прошло ${bad.length} из ${n} ${plural(n, "проверки", "проверок", "проверок")}`]
+    : !n ? ["not_run", res.fatal ? "Проверки не запустились" : "Результата проверок нет"] : ["solved", `Код верный: ${n} ${word} ${plural(n, "прошла", "прошли", "прошли")}`];
+  return { kind, text, groups, same_as: null, grade_why: arr(a.report?.reasons).join(" · "), note: bad.length || !res.fatal ? "" : res.fatal };
+}
+// Сообщение теста для человека: своё, если тест его написал, иначе «ожидалось …, получено …»
+function groupMessage(g, tests) {
+  const t = tests.find(x => failing(x) && baseTest(x.name) === baseTest(g.name) && (!g.brick || x.brick === g.brick)) || {};
+  const line = String(g.message || t.message || "").trim().split("\n")[0].replace(/^AssertionError:\s*/, "").slice(0, 240);
+  const eg = !line || /^assert\b/.test(line) ? expectedGot(t.message || g.message, t.text) : null;
+  return eg ? `ожидалось <span class="ok mono">${esc(`${["==", "=", "≈"].includes(eg.op) ? "" : `${eg.op} `}${eg.expected}`)}</span>, получено <span class="err mono">${esc(eg.got)}</span>` : esc(line);
+}
+function groupsHtml(sum, a) {
+  const tests = arr(a.report?.result?.tests);
+  const one = g => `<li><div><b class="mono">${esc(g.name)}</b>${g.count > 1 ? `<span class="muted">: ${g.count} ${plural(g.count, "случай", "случая", "случаев")}</span>` : ""}${g.brick ? `<span class="faint"> · кирпичик ${esc(g.brick)}</span>` : ""}</div>
+      <div class="rv-msg">${groupMessage(g, tests)}</div></li>`;
+  return sum.groups.length ? `<ul class="rv-groups">${sum.groups.slice(0, 4).map(one).join("")}</ul>${sum.groups.length > 4 ? `<details class="rv-more"><summary class="muted small">и ещё ${sum.groups.length - 4}</summary><ul class="rv-groups">${sum.groups.slice(4).map(one).join("")}</ul></details>` : ""}` : "";
+}
+const sameHtml = sum => sum.same_as ? `<p class="rv-same">Упали те же проверки, что ${daysAgo(sum.same_as.date)}. <a href="#/attempt/${sum.same_as.attempt_id}">Тот отчёт</a></p>` : "";
+const gradeButtons = a => `<div class="row rv-grades" role="group" aria-label="уровень">${Object.entries(a.grades).map(([g, n]) => `<button class="small ${+g === a.grade ? "sel" : ""}" data-g="${g}" aria-pressed="${+g === a.grade}">${n}</button>`).join("")}
+  ${a.grade_manual ? '<button class="small link" data-g="">вернуть авто</button>' : ""}</div>`;
+function bindGrades(el, a, redraw) {
+  $$("[data-g]", el).forEach(b => b.onclick = async () => {
+    try {
+      const na = await api(`/api/attempts/${a.id}/grade`, { method: "POST", json: { grade: b.dataset.g ? +b.dataset.g : null } });
+      toast(`уровень: ${na.grade_name || "нет"}${na.due_at ? ` · ${backText(na.due_at)}` : ""}`); redraw(na);
+    } catch (e) { toast(e.message, true); }
+  });
+}
+// предупреждения, которых нет ни в группах, ни в «Подробностях»
+function extraWarnings(a) {
+  const names = new Set(arr(a.report?.result?.tests).filter(failing).map(t => t.name)), fatal = a.report?.result?.fatal;
+  return arr(a.report?.warnings).filter(x => x.text !== fatal && !names.has(x.text.split(": ")[0]) && !/^(Решил за|Все тесты прошли|«Проверить» нажато|Эталон открыт)/.test(x.text));
+}
+function judgeHtml(rep) {
+  const j = rep.judge;
+  return !j ? "" : j === "pending" ? '<div class="muted spinner small">комментарий модели готовится</div>'
+    : j.ok ? `<p><b>${esc(j.comment)}</b></p>${j.differences.length ? `<ul class="plain">${j.differences.map(d => `<li>${esc(d)}</li>`).join("")}</ul>` : ""}<div class="faint small">${esc(j.provider)} · ${esc(j.model)} · на оценку не влияет</div>`
+    : `<p class="warn small">LLM недоступна: ${esc(j.error)}</p>`;
+}
+const scoreFormula = w => `оценка = 100 · прошедшие / учтённые тесты (сломанные на эталоне не учитываются)
+  − ${w.check_penalty} за каждое «Проверить» сверх ${w.free_checks} (не больше ${w.check_penalty_max})
+  − ${w.ref_penalty}, если эталон открыт до сдачи
+  − ${w.time_penalty}, если время дольше прошлой попытки больше чем на ${w.slower_pct}%
+Оценка — для сравнения попыток между собой, на срок повтора не влияет.
+Уровень: код неверен или открыт эталон — «забыл»; верен, но проверок с ошибкой больше ${w.free_checks} — «трудно»;
+верен — «нормально»; «легко» ставишь только ты. Сданные раньше попытки по новому правилу не пересчитаны.`;
+
 async function reportPage(a) {
-  const rep = a.report, sc = rep.score ?? 0, hist = arr(rep.history);
+  const rep = a.report, hist = arr(rep.history), sum = reportSummary(a), solved = sum.kind === "solved";
   const prev = hist.length > 1 ? hist[hist.length - 2] : null;
-  const [today, refs] = await Promise.all([api("/api/today").catch(() => null), api(`/api/attempts/${a.id}/reference`, { method: "POST" }).catch(() => ({ files: {} }))]);
-  const next = today && [...today.overdue, ...today.due, ...today.new].find(x => x.id !== a.task_id);
-  const brickOf = Object.fromEntries((a.bricks || []).filter(b => b.module).map(b => [b.module, b]));
+  const [today, refs, cur] = await Promise.all([api("/api/today").catch(() => null), api(`/api/attempts/${a.id}/reference`, { method: "POST" }).catch(() => ({ files: {} })), sessionNow()]);
+  const next = !cur && today && [...today.overdue, ...today.due, ...today.new].find(x => x.id !== a.task_id);
   // по узлам: свои кирпичики и сама задача — режим и тесты из итогового прогона
   const tests = arr(rep.result?.tests);
   const nodes = [...(a.bricks || []).filter(b => b.source?.startsWith("self_")).map(b => ({ name: b.name, mode: b.mode, list: tests.filter(t => t.brick === b.name) })),
     { name: a.title, mode: a.mode, list: tests.filter(t => !t.brick) }];
   const written = a.files.filter(f => a.roles[f] !== "given" && (refs.files || {})[f] != null);
-  const ring = (v, cls) => { const r = 54, c = 2 * Math.PI * r; return `<svg viewBox="0 0 128 128" class="ring"><circle cx="64" cy="64" r="${r}" class="rbg"/><circle cx="64" cy="64" r="${r}" class="rfg ${cls}" stroke-dasharray="${c * v / 100} ${c}"/></svg>`; };
-  const cls = sc >= 70 ? "ok" : sc >= 50 ? "warn" : "err";
-  const dueIn = a.due_at ? Math.round((Date.parse(a.due_at) - Date.now()) / 864e5) : null;
-  const dt = prev?.total_ms != null ? prev.total_ms - a.total_ms : null;
-  view.innerHTML = `<div class="report-page">
+  const dt = prev?.total_ms != null ? prev.total_ms - a.total_ms : null, extra = extraWarnings(a);
+  const fact = (name, value, note = "") => `<div><div class="muted small">${name}</div><div class="fact">${value}</div>${note ? `<div class="faint small">${note}</div>` : ""}</div>`;
+  view.innerHTML = `<div class="report-page"><div id="rp-bar"></div>
     <div class="row page-head"><div><div class="muted">${a.outcome === "passed" ? "Сдано" : "Сдано частично"} ${fmtDate(a.finished_at)}${hist.length ? ` · попытка ${hist.length}` : ""}</div>
       <div class="row"><h1 style="margin:0">${esc(a.title)}</h1>${modeBadge(a.mode)}</div></div><span class="grow"></span>
-      <a class="btn link" href="#/attempt/${a.id}/code">Код в редакторе</a>
-      ${next ? `<button id="rp-next">Следующая — ${esc(next.name || next.title)}</button>` : ""}
-      ${a.status !== "checking" ? `<button class="primary" id="rp-work">Работа над ошибками</button>` : ""}</div>
-    <div class="rp-top">
-      <div class="card rp-score"><div class="ring-box">${ring(sc, cls)}<div class="ring-n"><b>${rep.score ?? "—"}</b><span class="faint small">из 100</span></div></div>
-        <div><div class="row"><h2 style="margin:0">${esc(a.grade_name || "без уровня")}</h2><span class="muted">${a.due_at ? `следующее повторение${dueIn != null && dueIn > 0 ? ` через ${dueIn} ${plural(dueIn, "день", "дня", "дней")}` : ""} — ${fmtDay(a.due_at)}` : ""}</span></div>
-          <div class="row mt">${Object.entries(a.grades).map(([g, n]) => `<button class="small ${+g === a.grade ? "sel" : "ghost"}" data-g="${g}">${n}${+g === a.grade && !a.grade_manual ? " · по оценке" : ""}</button>`).join("")}
-            ${a.grade_manual ? '<button class="small link" data-g="">вернуть авто</button>' : ""}</div>
-          <p class="muted small">Не согласен с оценкой — выбери уровень сам. Интервал пересчитается.</p>
-          ${(rep.reasons || []).length ? `<p class="faint small">${rep.reasons.map(esc).join(" · ")}</p>` : ""}</div></div>
-      <div class="card rp-nodes"><div class="label">По узлам</div>${nodes.map(n => {
-        const ok = n.list.filter(t => t.status === "pass").length, tot = n.list.length;
+      <a class="btn link" href="#/task/${a.task_id}">К задаче</a><a class="btn link" href="#/attempt/${a.id}/code">Код в редакторе</a></div>
+    <section class="card rv ${solved ? "ok" : "bad"}">
+      <h2 class="rv-text">${solved ? ICON.check : ICON.x}<span>${esc(sum.text)}</span></h2>
+      ${sum.note ? `<p class="rv-msg mono">${esc(sum.note)}</p>` : ""}${groupsHtml(sum, a)}${sameHtml(sum)}
+      <div class="row rv-acts">${solved ? "" : '<button class="primary" id="rp-work">Работа над ошибками</button>'}
+        ${written.length ? `<button id="rp-first">${solved ? "Сравнить с эталоном" : "Показать первое отличие"}</button>` : ""}
+        ${solved ? '<button class="link" id="rp-work">Работа над ошибками</button>' : ""}
+        ${solved || !written.length ? "" : '<span class="faint small">сначала попробуй найти причину сам</span>'}</div></section>
+    <section class="card rv-back"><div class="grow"><h2>${a.due_at ? backText(a.due_at).replace(/^./, c => c.toUpperCase()) : "Повтор не назначен"}</h2>
+        <p class="muted">${esc(sum.grade_why || "")}${a.grade_manual ? `${sum.grade_why ? " · " : ""}уровень поставлен вручную` : ""}</p></div>
+      <div>${gradeButtons(a)}<div class="faint small">Не согласен — выбери уровень, дата пересчитается</div></div></section>
+    ${next ? `<div class="row rv-next"><button class="${solved ? "primary" : ""}" id="rp-next">Следующая: ${esc(next.name || next.title)}</button></div>` : ""}
+    ${extra.length ? `<ul class="plain">${extra.map(x => `<li class="${x.level}">${esc(x.text)}</li>`).join("")}</ul>` : ""}
+    ${a.reviews?.length ? `<div class="card">${reviewsProgressHtml(a.reviews)}</div>` : ""}
+    ${written.length ? `<details class="tcard" id="rp-cmp"><summary><h2>Сравнение с эталоном</h2><span class="grow"></span></summary><div id="rp-judge">${judgeHtml(rep)}</div>
+      ${written.map((f, i) => `<div class="rp-diff"><div class="rp-dh"><b class="mono">${esc(f)}</b></div><div class="rp-dv" id="rp-d-${i}"></div></div>`).join("")}</details>` : ""}
+    <details class="tcard" id="rp-more"><summary><h2>Подробности</h2><span class="faint small">оценка, время, ход решения</span><span class="grow"></span></summary><div class="rp-more">
+      <div class="rp-facts">
+        ${fact("Оценка", rep.score ?? "—", "из 100")}
+        ${fact("Время", fmtMs(a.total_ms), dt != null && Math.abs(dt) > 1000 ? `на ${fmtMs(Math.abs(dt))} ${dt > 0 ? "быстрее" : "дольше"} прошлой` : "")}
+        ${fact("«Проверить»", `${a.checks} ${plural(a.checks, "раз", "раза", "раз")}`)}
+        ${fact("Эталон", a.ref_opened ? "открывал" : "не открывал", a.readme_opened?.length ? `README: ${a.readme_opened.map(k => README_LOCK[k].toLowerCase()).join(", ")}` : "")}</div>
+      <div class="rp-charts"><div><div class="muted small">Оценка по попыткам</div><div id="rp-h1"></div></div><div><div class="muted small">Время по попыткам</div><div id="rp-h2"></div></div></div>
+      ${nodes.length > 1 ? `<div class="label mt">По узлам</div>${nodes.map(n => { const ok = n.list.filter(t => t.status === "pass").length, tot = n.list.length;
         return `<div class="rp-node"><i class="sq ${n.mode === "library" ? "m-library" : "m-scratch"}"></i><b class="mono">${esc(n.name)}</b><span class="faint small">${MODE_NAME[n.mode] || ""}</span><span class="grow"></span>
-          <span class="score-b ${tot && ok === tot ? "ok" : "err"}">тесты ${ok}/${tot}</span></div>`; }).join("")}</div>
-    </div>
-    <div class="rp-tiles">
-      <div class="card"><div class="muted">Время</div><div class="big-n">${fmtMs(a.total_ms)}</div>${dt != null && Math.abs(dt) > 1000 ? `<div class="${dt > 0 ? "ok" : "warn"} small">на ${fmtMs(Math.abs(dt))} ${dt > 0 ? "быстрее" : "дольше"} прошлой</div>` : ""}</div>
-      <div class="card"><div class="muted">«Проверить»</div><div class="big-n">${a.checks} ${plural(a.checks, "раз", "раза", "раз")}</div></div>
-      <div class="card"><div class="muted">Эталон</div><div class="big-n">${a.ref_opened ? "открывал" : "не открывал"}</div><div class="faint small">${a.ref_opened ? "штраф за подсмотр" : "штрафа нет"}${a.readme_opened?.length ? ` · README: ${a.readme_opened.map(k => README_LOCK[k].toLowerCase()).join(", ")}` : ""}</div></div>
-      <div class="card"><div class="muted">Оценка по попыткам</div><div id="rp-h1"></div></div>
-      <div class="card"><div class="muted">Время по попыткам</div><div id="rp-h2"></div></div>
-    </div>
-    ${(rep.warnings || []).length ? `<div class="card"><ul class="plain">${rep.warnings.slice(0, 5).map(x => `<li class="${x.level}">${esc(x.text)}</li>`).join("")}</ul>
-      ${rep.warnings.length > 5 ? `<details><summary class="faint small">ещё ${rep.warnings.length - 5}</summary><ul class="plain">${rep.warnings.slice(5).map(x => `<li class="${x.level}">${esc(x.text)}</li>`).join("")}</ul></details>` : ""}</div>` : ""}
-    <div id="rp-story"></div>
-    ${written.map((f, i) => `<div class="card rp-diff"><div class="rp-dh"><b>${esc(f)}</b><span class="muted small" id="rp-sum-${i}"></span><span class="grow"></span></div><div class="rp-dv" id="rp-d-${i}"></div></div>`).join("")}
-    ${rep.judge && rep.judge !== "pending" && rep.judge.ok ? `<div class="card"><div class="row"><i class="t-dot fail"></i><b>${esc(rep.judge.comment)}</b></div>
-      ${rep.judge.differences.length ? `<ul class="plain">${rep.judge.differences.map(d => `<li>${esc(d)}</li>`).join("")}</ul>` : ""}<div class="faint small">${esc(rep.judge.provider)} · ${esc(rep.judge.model)} · на оценку не влияет</div></div>`
-      : rep.judge === "pending" ? '<div class="card muted spinner small">комментарий модели готовится</div>' : ""}
-    ${reviewsProgressHtml(a.reviews || [])}
+          <span class="score-b ${tot && ok === tot ? "ok" : "err"}">тесты ${ok}/${tot}</span></div>`; }).join("")}` : ""}
+      <div id="rp-story"></div>
+      <details class="mt"><summary class="muted small">Как посчитаны оценка и уровень</summary><div class="formula mt">${esc([...arr(rep.parts), ...arr(rep.reasons)].join("\n") || "—")}
+
+${esc(scoreFormula(rep.weights || {}))}</div></details></div></details>
   </div>`;
+  const bar = sessionBar(cur, a, solved);
+  if (bar) $("#rp-bar").replaceWith(bar);
   const spark = (el, vals, fmt) => {
     if (!vals.length) return;
     const W = 220, H = 60, max = Math.max(...vals), min = Math.min(...vals), y = v => H - 8 - (max === min ? .5 : (v - min) / (max - min)) * (H - 16);
-    const x = i => vals.length === 1 ? W / 2 : 8 + i * (W - 16) / (vals.length - 1);
+    const x = i => vals.length === 1 ? W / 2 : 20 + i * (W - 40) / (vals.length - 1);
     el.innerHTML = `<svg viewBox="0 0 ${W} ${H + 16}" class="spark"><path d="${vals.map((v, i) => `${i ? "L" : "M"}${x(i)},${y(v)}`).join("")}"/>${vals.map((v, i) => `<circle cx="${x(i)}" cy="${y(v)}" r="3"/><text x="${x(i)}" y="${H + 12}" text-anchor="middle">${fmt(v)}</text>`).join("")}</svg>`;
   };
   checkStory($("#rp-story"), a).catch(() => {});
   spark($("#rp-h1"), hist.slice(-5).map(h => h.score ?? 0), v => v);
   spark($("#rp-h2"), hist.slice(-5).map(h => h.total_ms || 0), v => fmtMs(v));
-  current = { dispose: () => { (current?._diffs || []).forEach(d => d.dispose?.()); } };
-  const diffs = [];
-  current._diffs = diffs;
-  for (const [i, f] of written.entries()) {
-    const box = $(`#rp-d-${i}`);
-    const mine = (await api(`/api/attempts/${a.id}/file?path=${encodeURIComponent(f)}`).catch(() => ({ content: "" }))).content;
-    diffs.push(await diffSwitcher(box, mine, refs.files[f], ["эталон", "мой код"]));
-  }
-  $$("[data-g]").forEach(b => b.onclick = async () => {
-    const na = await api(`/api/attempts/${a.id}/grade`, { method: "POST", json: { grade: b.dataset.g ? +b.dataset.g : null } });
-    toast(`уровень: ${na.grade_name} · повтор ${na.due_at}`); reportPage(na);
-  });
+  // дифф грузится, когда его открыли: сначала человек думает сам
+  const diffs = [], page = $(".report-page");
+  current = { dispose: () => diffs.forEach(d => d.dispose?.()) };
+  let loading = null;
+  const loadDiffs = () => loading ||= (async () => {
+    for (const [i, f] of written.entries()) {
+      const mine = (await api(`/api/attempts/${a.id}/file?path=${encodeURIComponent(f)}`).catch(() => ({ content: "" }))).content;
+      if (!document.body.contains(page)) return;
+      diffs.push(await diffSwitcher($(`#rp-d-${i}`), mine, refs.files[f], ["эталон", "мой код"]));
+    }
+  })();
+  const cmp = $("#rp-cmp"), first = $("#rp-first");
+  if (cmp) cmp.ontoggle = () => { if (cmp.open) loadDiffs().catch(e => toast(e.message, true)); };
+  if (first) first.onclick = async () => {
+    cmp.open = true;
+    cmp.scrollIntoView({ block: "start" });
+    try { await loadDiffs(); } catch { return; }  // об ошибке уже сказал ontoggle
+    const i = Math.max(0, diffs.findIndex(d => d.differs?.()));
+    diffs[i]?.first?.();
+    (i ? $(`#rp-d-${i}`)?.closest(".rp-diff") : cmp)?.scrollIntoView({ block: "start" });
+  };
+  bindGrades(view, a, reportPage);
   const nx = $("#rp-next");
   if (nx) nx.onclick = () => startAttempt(next.id, next.mode);
-  const wk = $("#rp-work");
-  if (wk) wk.onclick = () => startReview(a.id);
-  if (rep.judge === "pending") setTimeout(async () => { if ($(".report-page")) reportPage(await api(`/api/attempts/${a.id}`)); }, 3000);
+  $("#rp-work").onclick = () => startReview(a.id);
+  if (rep.judge === "pending") (async () => {  // обновляем только комментарий: раскрытое остаётся раскрытым
+    for (;;) {
+      await new Promise(r => setTimeout(r, 3000));
+      if (!document.body.contains(page)) return;
+      const na = await api(`/api/attempts/${a.id}`).catch(() => null);
+      if (!na || na.report?.judge === "pending") continue;
+      const box = $("#rp-judge", page);
+      if (box) box.innerHTML = judgeHtml(na.report);
+      return;
+    }
+  })();
 }
 
 // ---------------- Решение (IDE) ----------------
-const OUTCOME_TITLE = { abandoned: "брошена", passed: "сдана", partial: "тесты частично", checking: "проверяется" };
+const OUTCOME_TITLE = { abandoned: "не сдана", passed: "сдана", partial: "тесты частично", checking: "проверяется" };
 
 async function viewAttempt(id, sub) {
   let a = await api(`/api/attempts/${id}`);
@@ -641,7 +830,7 @@ async function viewAttempt(id, sub) {
       const list = await api(`/api/tasks/${a.task_id}/attempts`);
       const done = list.filter(x => x.score != null).reverse();
       el.innerHTML = `${list.map(x => `<div class="row small" style="padding:4px 0;border-bottom:1px solid var(--line)"><a href="#/attempt/${x.id}">${fmtDate(x.date)}</a>
-          <span class="badge ${JSTATUS[x.status] || ""}">${esc(x.status_name)}</span><span class="grow"></span>${x.score != null ? `<b>${x.score}</b>` : ""}<span class="mono muted">${fmtMs(x.total_ms)}</span></div>`).join("")}
+          <span class="badge ${JSTATUS[x.status] || ""}">${esc(attemptWord(x))}</span><span class="grow"></span>${x.score != null ? `<b>${x.score}</b>` : ""}<span class="mono muted">${fmtMs(x.total_ms)}</span></div>`).join("")}
         ${done.length ? '<div id="h" class="mt"></div>' : ""}`;
       if (done.length) historyCharts($("#h", el), done.map(x => ({ date: x.finished_at, score: x.score, total_ms: x.total_ms })));
     } },
@@ -672,7 +861,8 @@ async function viewAttempt(id, sub) {
             ${a.status !== "checking" ? `<button class="${needsWork ? "primary" : "ghost"}" id="work">${needsWork ? "Работа над ошибками сейчас" : "Работа над ошибками"}</button>` : ""}`
           : ""}`;
       if (!readonly) menu.innerHTML = `<div class="menu-row faint" id="checks"></div><button class="menu-item" id="reset">↺ Вернуть текущий файл к заготовке</button>
-             <button class="menu-item danger" id="abandon" title="попытка сохранится как брошенная">Сбросить попытку</button>`;
+             <button class="menu-item" id="restart">Начать заново</button>
+             <button class="menu-item danger" id="forgot">Не помню: закончить и посмотреть эталон</button>`;
       if (!readonly) sub.innerHTML = `<button class="primary" id="submit">${ICON.arrowUp}Сдать</button>`;
       if (readonly) {
         const w = $("#work", el);
@@ -687,9 +877,17 @@ async function viewAttempt(id, sub) {
         ide.models[p].setValue(r.content);
         await ide.save(p);
       };
-      $("#abandon", menu).onclick = async () => {
-        if (!confirm("Сбросить попытку? Она сохранится в истории как брошенная (со всем кодом), в повторениях — как «забыл». Если ты ничего не менял и не проверял, расписание не сдвинется.")) return;
-        await finishAs("abandon");
+      $("#restart", menu).onclick = async () => {
+        await ide.saveAll();
+        if (await restartAttempt(a.id, totalMs(), a.task_id, a.mode)) ended = true;
+      };
+      $("#forgot", menu).onclick = async () => {
+        if (!confirm("Закончить и посмотреть эталон? В повторениях это «забыл», код останется в журнале. Если ты ничего не менял и не проверял, расписание не сдвинется.")) return;
+        ended = true;
+        try {
+          await ide.saveAll();
+          await api(`${base}/abandon`, { method: "POST", json: { total_ms: Math.round(totalMs()), reason: "forgot" } });
+        } catch (e) { ended = false; return toast(e.message, true); }
         viewAttemptAgain();
       };
       $("#submit", sub).onclick = async () => {
@@ -709,31 +907,20 @@ async function viewAttempt(id, sub) {
   });
   const ide = current;
   let ended = readonly;
+  sessionNow().then(cur => { const bar = sessionBar(cur, a); if (bar && ide.alive) $(".ide", view)?.prepend(bar); });
   function updateChecks() { const c = $("#checks"); if (c) c.textContent = a.checks ? `«Проверить»: ${a.checks}` : ""; }
   updateChecks();
   if (readonly) ide.showTests(a.report?.result || a.last_check);
   const saveTime = () => ended ? null : fetch(`${base}/time`, { method: "PUT", keepalive: true, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ total_ms: Math.round(totalMs()) }) }).catch(() => {});
-  // Уход без сдачи = «брошена»: код всех файлов и время сохраняются
-  async function finishAs() {
-    if (ended) return;
-    ended = true;
-    await ide.saveAll();
-    await api(`${base}/abandon`, { method: "POST", json: { total_ms: Math.round(totalMs()) } });
-  }
   function viewAttemptAgain() { ide.leaveGuard = null; ide.dispose(); current = null; viewAttempt(id); }
-  const onPageHide = () => {
-    if (ended) return;
-    ended = true;
-    navigator.sendBeacon(`${base}/abandon`, new Blob([JSON.stringify({ total_ms: Math.round(totalMs()) })], { type: "application/json" }));
-  };
-  const onBeforeUnload = e => { if (!ended) { ide.saveAll(); e.preventDefault(); e.returnValue = ""; } };
+  // Уход со страницы — пауза: код и время сохранены, оценки нет, попытка ждёт в «Сегодня»
+  const pause = (opts = {}) => fetch(`${base}/pause`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ total_ms: Math.round(totalMs()) }), ...opts });
+  const onPageHide = () => { if (!ended) { ide.flush(); pause({ keepalive: true }).catch(() => {}); } };
   if (!readonly) {
     window.addEventListener("pagehide", onPageHide);
-    window.addEventListener("beforeunload", onBeforeUnload);
     ide.leaveGuard = () => {
       if (ended) return true;
-      if (!confirm("Уйти без сдачи? Попытка сохранится как брошенная (с кодом и временем), в повторениях — как «забыл». Если ты ничего не менял и не проверял, расписание не сдвинется.")) return false;
-      ide.leaving = finishAs().catch(e => toast(e.message, true));
+      ide.leaving = ide.saveAll().then(() => pause()).then(r => r.ok ? toast("Отложено. Продолжить можно с «Сегодня»") : saveTime()).catch(e => toast(`не отложено: ${e.message}`, true));
       return true;
     };
   }
@@ -743,19 +930,18 @@ async function viewAttempt(id, sub) {
   ide.dispose = () => {
     clearInterval(tick); clearInterval(autosave);
     window.removeEventListener("pagehide", onPageHide);
-    window.removeEventListener("beforeunload", onBeforeUnload);
     dispose();
   };
 }
 
 function renderAbandoned(el, a) {
-  const ch = a.last_check;
-  el.innerHTML = `<div class="row"><span class="badge err">брошена</span><span class="muted small">${fmtDate(a.finished_at)}</span></div>
-    <p>Время: <b class="mono">${fmtMs(a.total_ms)}</b> · «Проверить»: ${a.checks}${a.ref_opened ? " · эталон открывал" : ""}</p>
-    <p class="muted small">${a.grade == null ? "Код не менялся, проверок не было: на повторения не повлияла." : "В повторениях — как «забыл»."} Следующее повторение: <b>${a.due_at || "—"}</b>.</p>
-    <p class="small">${ch ? `Последняя проверка: <b class="${ch.passed === ch.total && ch.total ? "ok" : "err"}">${ch.passed}/${ch.total}</b> тестов` : "Тесты в этой попытке не запускались."}
+  const ch = a.last_check, free = a.grade == null;
+  el.innerHTML = `<div class="row"><h2 style="margin:0">${free ? "Закончена без оценки" : "Не далась"}</h2><span class="grow"></span><span class="muted small">${fmtDate(a.finished_at)}</span></div>
+    <p>${free ? "На повторения не повлияла." : `В повторениях — «забыл»${a.due_at ? `, ${backText(a.due_at)}` : ""}.`}</p>
+    <p>${ch ? `Последняя проверка: <b class="${ch.passed === ch.total && ch.total ? "ok" : "err"}">${ch.passed}/${ch.total}</b>` : "Проверок в этой попытке не было."}
       ${a.last_output ? ` · последний запуск: <span class="mono">${esc(a.last_output.path)}</span>` : ""}</p>
-    <p class="muted small">Код файлов — каким вы его оставили — во вкладках редактора: переключатель «мой код / эталон / diff».</p>
+    <p class="muted small">Время ${fmtMs(a.total_ms)} · «Проверить»: ${a.checks}${a.ref_opened ? " · эталон открывал" : ""}</p>
+    <p class="muted small">Твой код и эталон — во вкладках редактора: переключатель «мой код / эталон / diff».</p>
     ${reviewsProgressHtml(a.reviews)}
     <button class="primary mt" id="work2">Работа над ошибками сейчас</button>`;
   $("#work2", el).onclick = () => startReview(a.id);
@@ -770,44 +956,32 @@ function renderReference(el, a, base, readonly, get, set) {
   if (readonly || a.ref_opened) {
     return api(`${base}/reference`, { method: "POST" }).then(r => { set(r.files); show(r.files); });
   }
-  el.innerHTML = `<p>Эталон скрыт до сдачи.</p><p class="muted small">Если открыть его сейчас, оценка снизится, а уровень повторения понизится на один.</p>
+  el.innerHTML = `<p>Эталон скрыт до сдачи.</p><p class="muted small">Можно подсмотреть и дописать самому, но в повторениях эта попытка станет «забыл»: ты вспомнил не сам. Уровень потом можно поправить.</p>
     <button id="ref-open" class="danger">Показать эталон</button>`;
   $("#ref-open", el).onclick = async () => {
-    if (!confirm("Открыть эталон? Оценка этой попытки снизится.")) return;
+    if (!confirm("Открыть эталон? В повторениях эта попытка станет «забыл».")) return;
     const r = await api(`${base}/reference`, { method: "POST" });
     set(r.files); show(r.files);
   };
 }
 
 function renderReport(el, a, update) {
-  const rep = a.report, w = rep.weights || {};
-  const sc = rep.score;
-  el.innerHTML = `
-    <div class="row"><span class="score ${sc >= 70 ? "ok" : sc >= 50 ? "warn" : "err"}">${sc ?? "—"}</span><span class="muted">/ 100</span><span class="grow"></span>
-      <span class="badge ${GRADE_CLS[a.grade_name] || ""}">${a.grade_name || "без уровня"}${a.grade_manual ? " · вручную" : ""}</span></div>
-    <div class="muted small mt">${(rep.reasons || []).map(esc).join(" · ")}</div>
-    <div class="small mt">Следующее повторение: <b>${a.due_at || "—"}</b></div>
-    <div class="row mt"><span class="muted small">Не согласен с оценкой:</span>${Object.entries(a.grades).map(([g, n]) => `<button class="small ${+g === a.grade ? "sel" : ""}" data-g="${g}">${n}</button>`).join("")}
-      ${a.grade_manual ? '<button class="small ghost" data-g="">авто</button>' : ""}</div>
-    <ul class="plain mt">${(rep.warnings || []).map(x => `<li class="${x.level}">${esc(x.text)}</li>`).join("")}</ul>
+  const rep = a.report, w = rep.weights || {}, sum = reportSummary(a);
+  el.innerHTML = `<h2 class="rv-text ${sum.kind === "solved" ? "ok" : "err"}">${esc(sum.text)}</h2>
+    ${sum.note ? `<p class="rv-msg mono">${esc(sum.note)}</p>` : ""}${groupsHtml(sum, a)}${sameHtml(sum)}
+    <div class="mt"><b>${a.due_at ? backText(a.due_at).replace(/^./, c => c.toUpperCase()) : "Повтор не назначен"}</b></div>
+    <p class="muted small">${esc(sum.grade_why || "")}${a.grade_manual ? `${sum.grade_why ? " · " : ""}уровень поставлен вручную` : ""}</p>
+    ${gradeButtons(a)}
+    ${extraWarnings(a).length ? `<ul class="plain mt">${extraWarnings(a).map(x => `<li class="${x.level}">${esc(x.text)}</li>`).join("")}</ul>` : ""}
     ${reviewsProgressHtml(a.reviews || [])}
-    <details class="mt"><summary class="muted small">как посчитана оценка</summary><div class="formula mt">${esc((rep.parts || []).join("\n") || "—")}
-оценка = 100 · прошедшие / учтённые тесты (сломанные на эталоне не учитываются)
-  − ${w.check_penalty} за каждое «Проверить» сверх ${w.free_checks} (не больше ${w.check_penalty_max})
-  − ${w.ref_penalty}, если эталон открыт до сдачи
-  − ${w.time_penalty}, если время дольше прошлой попытки больше чем на ${w.slower_pct}%
-уровень: ≥90 легко · ≥70 нормально · ≥50 трудно · иначе забыл; открытый эталон −1 уровень
-веса — в настройках</div></details>
-    ${rep.judge ? `<div class="label mt">Комментарий LLM</div>${rep.judge === "pending" ? '<div class="muted spinner small">модель думает</div>'
-      : rep.judge.ok ? `<p>${esc(rep.judge.comment)}</p>${rep.judge.differences.length ? `<ul class="plain">${rep.judge.differences.map(d => `<li>${esc(d)}</li>`).join("")}</ul>` : ""}<div class="muted small">${esc(rep.judge.provider)} · ${esc(rep.judge.model)} · на оценку не влияет</div>`
-      : `<p class="warn small">LLM недоступна: ${esc(rep.judge.error)}</p>`}` : ""}
+    <details class="mt"><summary class="muted small">оценка ${rep.score ?? "—"} из 100: как посчитана</summary><div class="formula mt">${esc((rep.parts || []).join("\n") || "—")}
+
+${esc(scoreFormula(w))}</div></details>
+    ${rep.judge ? `<div class="label mt">Комментарий LLM</div>${judgeHtml(rep)}` : ""}
     <div class="label mt">Оценка и время по попыткам</div><div id="h"></div>
     <p class="muted small mt">Код рядом с эталоном — во вкладках редактора (diff), результаты тестов — во вкладке «Тесты» внизу.</p>`;
   historyCharts($("#h", el), rep.history || []);
-  $$("[data-g]", el).forEach(b => b.onclick = async () => {
-    const na = await api(`/api/attempts/${a.id}/grade`, { method: "POST", json: { grade: b.dataset.g ? +b.dataset.g : null } });
-    update(na); toast(`уровень: ${na.grade_name} · повтор ${na.due_at}`); renderReport(el, na, update);
-  });
+  bindGrades(el, a, na => { update(na); renderReport(el, na, update); });
   if (rep.judge === "pending") setTimeout(async () => {
     if (!document.body.contains(el)) return;
     const na = await api(`/api/attempts/${a.id}`); update(na); renderReport(el, na, update);
@@ -1149,7 +1323,7 @@ async function viewStats() {
       <div class="card"><h2>Слабые темы</h2>${st.weak_tags.filter(t => t.avg_score != null).length ? st.weak_tags.filter(t => t.avg_score != null).slice(0, 6).map(t => `<div class="wt"><span>${esc(t.tag)}</span>
           <div class="vs-bar"><i style="width:${t.avg_score}%;background:${t.avg_score >= 80 ? "var(--ok)" : t.avg_score >= 60 ? "var(--due)" : "var(--fail)"}"></i></div><b class="mono-num">${t.avg_score}</b></div>`).join("")
           + '<p class="faint small">средняя оценка по сданным попыткам</p>' : emptyState({ icon: "check", tone: "ok", title: "Пока нечего показать", text: "Сдайте несколько попыток." })}</div>
-      <div class="card st-weak"><h2>Слабые кирпичики</h2>${weak.length ? weak.map(w => `<div class="trow2" data-t="${w.t.id}"><div class="tr-main"><div class="tr-name"><b class="mono">${esc(w.t.name)}</b><span class="faint"> · ${MODE_NAME[w.m]}</span></div>
+      <div class="card st-weak"><h2>Слабые кирпичики</h2>${weak.length ? weak.map(w => `<div class="trow2" data-t="${w.t.id}"><div class="tr-main"><div class="tr-name"><a class="row-link mono" href="#/task/${w.t.id}">${esc(w.t.name)}</a><span class="faint"> · ${MODE_NAME[w.m]}</span></div>
           <div class="muted small">${w.err ? esc(`${w.err.test}: ${w.err.last_error}`.slice(0, 110)) : "прошлый раз ошибся"}</div></div>
           ${w.score != null ? `<span class="score-b ${w.score >= 70 ? "ok" : w.score >= 50 ? "warn" : "err"}">${w.score}</span>` : ""}</div>`).join("")
           : emptyState({ icon: "check", tone: "ok", title: "Слабых нет", text: "Все кирпичики в порядке." })}</div>
@@ -1158,7 +1332,7 @@ async function viewStats() {
     </div></div>`;
   $$(".st-weak [data-t]").forEach(tr => tr.onclick = () => { location.hash = `#/task/${tr.dataset.t}`; });
   const show = async tid => {
-    const list = (await api(`/api/tasks/${tid}/attempts`)).filter(a => a.status === "submitted").reverse().slice(-8);
+    const list = (await api(`/api/tasks/${tid}/attempts`)).filter(a => ["passed", "partial"].includes(a.status)).reverse().slice(-8);
     const sc = list.map(a => a.score ?? 0), tm = list.map(a => Math.round((a.total_ms || 0) / 60000));
     const line = (vals, cls) => { if (!vals.length) return ""; const W = 300, H = 70, mx = Math.max(...vals), mn = Math.min(...vals);
       const x = i => vals.length === 1 ? W / 2 : i * W / (vals.length - 1), y = v => H - 8 - (mx === mn ? .5 : (v - mn) / (mx - mn)) * (H - 16);
@@ -1176,7 +1350,7 @@ async function viewStats() {
 async function viewSettings() {
   const s = await api("/api/settings");
   // параметры оценки как ползунки (это реальные штрафы оценки, а не доли)
-  const W = [["free_checks", "«Проверить» без штрафа", "раз", 10], ["check_penalty", "«Проверить»", "каждое следующее — минус", 30], ["check_penalty_max", "«Проверить», не больше", "потолок штрафа", 60],
+  const W = [["free_checks", "Проверок с ошибкой прощается", "больше — уровень «трудно»; за лишние «Проверить» ещё и минус к оценке", 10], ["check_penalty", "«Проверить»", "каждое следующее — минус", 30], ["check_penalty_max", "«Проверить», не больше", "потолок штрафа", 60],
     ["ref_penalty", "Эталон", "подсмотр — минус", 50], ["time_penalty", "Время", "дольше прошлой попытки — минус", 40], ["slower_pct", "…дольше больше чем на", "%", 100]];
   const sec = [["env", "Окружение Python"], ["llm", "LLM-судья"], ["w", "Веса оценки"], ["bk", "Бэкапы"], ["map", "Импорт карты"], ["theme", "Тема"]];
   view.innerHTML = `<div class="settings-page"><h1>Настройки</h1><div class="set-grid">
@@ -1195,7 +1369,7 @@ async function viewSettings() {
       <section class="card" id="sec-w"><div class="row"><h2 style="margin:0">Веса оценки</h2><span class="grow"></span><span class="faint small">оценка = 100 · доля прошедших тестов − штрафы</span></div>
         ${W.map(([k, n, hint, max]) => `<div class="wrow"><div><div>${n}</div><div class="faint small">${hint}</div></div>
           <input type="range" min="0" max="${max}" value="${s[k]}" data-k="${k}"><b class="mono-num" data-v="${k}">${s[k]}</b></div>`).join("")}
-        <p class="faint small">Уровень повторения: ≥90 легко, ≥70 нормально, ≥50 трудно, иначе забыл; открытый эталон — на уровень ниже.</p></section>
+        <p class="faint small">Когда задача вернётся, решает уровень, а не оценка: код неверен или открыт эталон — «забыл»; верен, но проверок с ошибкой больше, чем прощается, — «трудно»; верен — «нормально». «Легко» ставишь только ты, в отчёте. Штрафы ниже первой строки меняют лишь оценку 0–100, она нужна для сравнения попыток.</p></section>
       <section class="card" id="sec-bk"><div class="row"><h2 style="margin:0">Бэкапы</h2><span class="faint mono small">data/backups</span><span class="grow"></span>
           <a class="btn small" href="/api/backup/export" download>Экспорт .zip</a><button class="small" id="imp">Загрузить бэкап…</button><input type="file" id="imp-file" accept=".zip" hidden>
           <button class="primary small" id="bk-now">Сделать копию сейчас</button></div>
