@@ -6,6 +6,7 @@ data/tasks/<name>/
   reference/       эталон: .py, которые я учу
   starter/         заготовки для файлов «пишу сам» (то же имя, что в reference/), необязательно
   tests/           test_*.py (pytest)
+  chunks/          условие «По кускам»: chunks.json, case.py, solution.py, naive.py, starter.py (см. transfers.py), необязательно
   data/            датасеты — файлы или символическая ссылка на папку на диске
   results/         что сохраняет код эталона
   .attempts/<id>/  рабочая папка попытки: мои файлы в корне, data/ -> ../../data, свой results/
@@ -26,7 +27,7 @@ from pathlib import Path
 from .db import DATA_DIR
 
 ROOT = DATA_DIR / "tasks"
-TEXT_DIRS = ("reference", "starter", "tests")
+TEXT_DIRS = ("reference", "starter", "tests", "chunks")
 MAX_TEXT = 2_000_000  # байт: больше — не текстовый файл задачи, а данные
 
 
@@ -47,7 +48,7 @@ def task_dir(name: str) -> Path:
 # ---------- версии: текстовые файлы задачи ----------
 
 def is_version_file(rel: str) -> bool:
-    """Что входит в версию задачи (и в базу): описание, метаданные, эталон, заготовки, тесты."""
+    """Что входит в версию задачи (и в базу): описание, метаданные, эталон, заготовки, тесты, «По кускам»."""
     parts = Path(rel).parts
     if not parts or any(p.startswith(".") or p == "__pycache__" for p in parts):
         return False
@@ -57,6 +58,8 @@ def is_version_file(rel: str) -> bool:
         return rel.endswith(".py")
     if parts[0] == "tests":
         return rel.endswith((".py", ".json", ".txt", ".csv", ".yaml", ".yml"))
+    if parts[0] == "chunks":
+        return rel.endswith((".py", ".json"))
     return False
 
 
@@ -83,7 +86,7 @@ def snapshot(name: str) -> dict:
 
 
 def materialize(name: str, files: dict):
-    """Записать версию на диск: reference/, starter/, tests/, description.md, task.json.
+    """Записать версию на диск: reference/, starter/, tests/, chunks/, description.md, task.json.
     data/ и results/ не трогаем."""
     base = task_dir(name)
     for d in TEXT_DIRS:

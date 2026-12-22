@@ -10,8 +10,8 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import attempts, backup, builder, checking, drills, library, llm, mapview, migrations, review, reviews, runner, semantic, stats, tasks
-from .db import Attempt, Drill, ReviewSession, SessionLocal, Task, get_setting, init_db, set_setting
+from . import attempts, backup, builder, checking, drills, library, llm, mapview, migrations, review, reviews, runner, semantic, stats, tasks, transfers
+from .db import Attempt, Drill, ReviewSession, SessionLocal, Task, Transfer, get_setting, init_db, set_setting
 
 ROOT = Path(__file__).resolve().parent.parent
 load_dotenv(ROOT / ".env")
@@ -97,7 +97,8 @@ def today(db=Depends(get_db)):
 
 @app.get("/api/journal")
 def journal(filter: str = "", task_id: int | None = None, db=Depends(get_db)):
-    """Журнал: попытки, «работа над ошибками» и расследования. filter: abandoned | errors | reviews | drills."""
+    """Журнал: попытки, «работа над ошибками», расследования и «по кускам».
+    filter: abandoned | errors | reviews | drills | transfers."""
     rows = []
     q = db.query(Attempt)
     if task_id:
@@ -114,6 +115,11 @@ def journal(filter: str = "", task_id: int | None = None, db=Depends(get_db)):
         dq = dq.filter_by(task_id=task_id)
     for d in dq.all():
         rows.append(drills.journal_row(d))
+    tq = db.query(Transfer)
+    if task_id:
+        tq = tq.filter_by(task_id=task_id)
+    for x in tq.all():
+        rows.append(transfers.journal_row(x))
     if filter == "abandoned":
         rows = [x for x in rows if x["status"] == "abandoned"]
     elif filter == "errors":
@@ -122,6 +128,8 @@ def journal(filter: str = "", task_id: int | None = None, db=Depends(get_db)):
         rows = [x for x in rows if x["type"] == "review"]
     elif filter == "drills":
         rows = [x for x in rows if x["type"] == "drill"]
+    elif filter == "transfers":
+        rows = [x for x in rows if x["type"] == "transfer"]
     return sorted(rows, key=lambda x: (x["date"], x["id"]), reverse=True)
 
 
@@ -222,6 +230,8 @@ app.include_router(reviews.router)
 app.include_router(reviews.file_router)
 app.include_router(drills.router)
 app.include_router(drills.file_router)
+app.include_router(transfers.router)
+app.include_router(transfers.file_router)
 (ROOT / "docs").mkdir(exist_ok=True)
 app.mount("/guide", StaticFiles(directory=ROOT / "docs"), name="guide")  # инструкция пользователя (кнопка «?»)
 app.mount("/", StaticFiles(directory=ROOT / "frontend", html=True), name="frontend")
